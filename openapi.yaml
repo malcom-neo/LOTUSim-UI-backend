@@ -1,0 +1,346 @@
+openapi: 3.0.3
+info:
+  title: LOTUSim UI Backend API
+  version: 1.0.0
+  description: |
+    REST API of the LOTUSim UI backend. Served as interactive documentation at `GET /docs`
+    (raw spec at `GET /openapi.json`).
+
+    This spec currently covers the **Areas** endpoints; the other groups are listed in the
+    README. It is written by hand: update it together with `src/routes/`.
+
+    The ROS 2 occupancy map service (`/lotusim/occupancy_map`) is not HTTP, so it is
+    described in the README instead.
+  license:
+    name: EPL-2.0
+    url: https://www.eclipse.org/legal/epl-2.0
+
+servers:
+  - url: /
+    description: This backend
+
+tags:
+  - name: Areas
+    description: |
+      Labelled areas of interest: GPS polygons stored in SQLite, each area with an
+      optional occupancy used by the ROS occupancy map. Coordinates outside any stored
+      area are classified as sea or land from OpenStreetMap coastlines (Overpass API).
+
+paths:
+  /areas:
+    post:
+      tags: [Areas]
+      summary: Save an area
+      description: Saves one or more polygons under one label. Labels need not be unique.
+      operationId: createArea
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAreaRequest"
+            examples:
+              withOccupancy:
+                summary: Area at occupancy 80 (of 100)
+                value:
+                  label: Restricted zone
+                  occupancy: 80
+                  polygons:
+                    - - { lat: 43.10, lon: 5.90 }
+                      - { lat: 43.10, lon: 5.95 }
+                      - { lat: 43.07, lon: 5.95 }
+              unknownOccupancy:
+                summary: Label only (cells unknown on the occupancy map)
+                value:
+                  label: Harbour
+                  polygons:
+                    - - { lat: 43.12, lon: 5.92 }
+                      - { lat: 43.12, lon: 5.94 }
+                      - { lat: 43.11, lon: 5.94 }
+                      - { lat: 43.11, lon: 5.92 }
+      responses:
+        "201":
+          description: Area saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateAreaResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+    get:
+      tags: [Areas]
+      summary: List areas
+      description: Every stored area, newest first. Polygons are included only on request.
+      operationId: listAreas
+      parameters:
+        - name: polygons
+          in: query
+          required: false
+          description: "`true` to include each area's polygons."
+          schema:
+            type: string
+            enum: ["true", "false"]
+            default: "false"
+      responses:
+        "200":
+          description: The areas
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListAreasResponse"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /areas/{id}:
+    get:
+      tags: [Areas]
+      summary: Get one area with its polygons
+      operationId: getArea
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: The area
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetAreaResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: No area with this id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /areas/lookup:
+    get:
+      tags: [Areas]
+      summary: Classify a coordinate
+      description: |
+        If the coordinate lies inside stored areas, returns all of them (newest first).
+        Otherwise asks the Overpass API whether it is at sea or on land, which can take
+        several seconds and fails with 502 when Overpass is unavailable or rate limited.
+      operationId: lookupCoordinate
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          schema: { type: number, minimum: -90, maximum: 90 }
+          example: 43.1
+        - name: lon
+          in: query
+          required: true
+          schema: { type: number, minimum: -180, maximum: 180 }
+          example: 5.92
+      responses:
+        "200":
+          description: Matching areas, or sea/land
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/LookupAreaResponse"
+                  - $ref: "#/components/schemas/LookupSurfaceResponse"
+                discriminator:
+                  propertyName: source
+                  mapping:
+                    area: "#/components/schemas/LookupAreaResponse"
+                    overpass: "#/components/schemas/LookupSurfaceResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/ServerError"
+        "502":
+          description: The Overpass API failed (timeout, rate limit, server error)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+components:
+  responses:
+    BadRequest:
+      description: Invalid request; `message` says which field
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ServerError:
+      description: Unexpected error, e.g. the database could not be opened
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Error:
+      type: object
+      required: [success, message]
+      properties:
+        success: { type: boolean, enum: [false] }
+        message: { type: string }
+        details: { type: string, description: Underlying error, when there is one }
+
+    GpsCoordinate:
+      type: object
+      required: [lat, lon]
+      properties:
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lon: { type: number, minimum: -180, maximum: 180 }
+
+    Polygon:
+      type: array
+      description: |
+        A ring of points, at least 3 distinct. Closing it (repeating the first point at
+        the end) is optional; stored polygons are returned unclosed. Polygons crossing
+        ±180° longitude are not supported.
+      minItems: 3
+      items:
+        $ref: "#/components/schemas/GpsCoordinate"
+
+    Occupancy:
+      type: integer
+      minimum: 0
+      maximum: 100
+      nullable: true
+      description: |
+        Same scale as nav_msgs/OccupancyGrid cells: 0 = free, 100 = fully occupied.
+        Copied as-is into the ROS occupancy map inside the area, replacing the land/sea
+        value. `null` or omitted: unknown, so the area's cells are `-1`. Where areas
+        overlap, the highest value wins.
+
+    CreateAreaRequest:
+      type: object
+      required: [label, polygons]
+      properties:
+        label:
+          type: string
+          minLength: 1
+          description: Trimmed before saving; need not be unique.
+        polygons:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/Polygon"
+        occupancy:
+          $ref: "#/components/schemas/Occupancy"
+
+    CreateAreaResponse:
+      type: object
+      required: [success, message, areaId, occupancy, polygonCount]
+      properties:
+        success: { type: boolean, enum: [true] }
+        message: { type: string, example: "Area 'Restricted zone' saved" }
+        areaId: { type: integer, example: 3 }
+        occupancy:
+          $ref: "#/components/schemas/Occupancy"
+        polygonCount: { type: integer, example: 1 }
+
+    AreaMatch:
+      type: object
+      required: [areaId, label, occupancy]
+      properties:
+        areaId: { type: integer, example: 3 }
+        label: { type: string, example: Restricted zone }
+        occupancy:
+          $ref: "#/components/schemas/Occupancy"
+
+    AreaSummary:
+      allOf:
+        - $ref: "#/components/schemas/AreaMatch"
+        - type: object
+          required: [createdAt, polygonCount]
+          properties:
+            createdAt:
+              type: string
+              description: UTC, as SQLite stores it ("YYYY-MM-DD HH:MM:SS", no zone marker).
+              example: "2026-12-21 10:42:07"
+            polygonCount: { type: integer, example: 1 }
+
+    AreaWithPolygons:
+      allOf:
+        - $ref: "#/components/schemas/AreaSummary"
+        - type: object
+          required: [polygons]
+          properties:
+            polygons:
+              type: array
+              description: In the order they were saved; same shape as `POST /areas` takes.
+              items:
+                $ref: "#/components/schemas/Polygon"
+
+    ListAreasResponse:
+      type: object
+      required: [success, count, areas]
+      properties:
+        success: { type: boolean, enum: [true] }
+        count: { type: integer }
+        areas:
+          type: array
+          description: Newest first. Items have `polygons` only with `?polygons=true`.
+          items:
+            oneOf:
+              - $ref: "#/components/schemas/AreaSummary"
+              - $ref: "#/components/schemas/AreaWithPolygons"
+
+    GetAreaResponse:
+      type: object
+      required: [success, area]
+      properties:
+        success: { type: boolean, enum: [true] }
+        area:
+          $ref: "#/components/schemas/AreaWithPolygons"
+
+    LookupAreaResponse:
+      type: object
+      required: [success, lat, lon, source, areas, labels]
+      properties:
+        success: { type: boolean, enum: [true] }
+        lat: { type: number }
+        lon: { type: number }
+        source: { type: string, enum: [area] }
+        areas:
+          type: array
+          description: Every area containing the point, newest first, each once.
+          items:
+            $ref: "#/components/schemas/AreaMatch"
+        labels:
+          type: array
+          description: "`areas[i].label` at index i (not de-duplicated)."
+          items: { type: string }
+          example: [Restricted zone, Harbour]
+
+    LookupSurfaceResponse:
+      type: object
+      required: [success, lat, lon, source, type, method]
+      properties:
+        success: { type: boolean, enum: [true] }
+        lat: { type: number }
+        lon: { type: number }
+        source: { type: string, enum: [overpass] }
+        type:
+          type: string
+          enum: [sea, land]
+          description: Inland lakes and rivers count as land (they are not coastline).
+        method:
+          type: string
+          enum: [coastline, country-boundary]
+          description: |
+            `coastline`: side of the nearest OSM coastline (land on its left).
+            `country-boundary`: no coastline within 50 km, so inside a country is land.
+        distanceToCoastlineM:
+          type: integer
+          description: Distance to the nearest coastline, with `method` = `coastline`.
+          example: 1240

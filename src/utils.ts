@@ -7,6 +7,8 @@
  *
  * SPDX-License-Identifier: EPL-2.0
  */
+import os from "os";
+import path from "path";
 import { Quaternion } from "./interfaces/geometry";
 
 // ─── Path Resolution ─────────────────────────────────────────
@@ -23,12 +25,17 @@ const resolveEnvPath = (envVar: string, fallback: string): string => {
 
 export const modelsPath = resolveEnvPath(
   "LOTUSIM_MODELS_PATH",
-  "~/lotusim_ws/src/lotusim/assets/models/",
+  path.join(os.homedir(), "lotusim_ws/src/LOTUSim/assets/models/"),
 );
 
 export const scenariosPath = resolveEnvPath(
   "LOTUSIM_SCENARIOS_PATH",
-  "~/lotusim_ws/src/LOTUSim/assets/scenarios/",
+  path.join(os.homedir(), "lotusim_ws/src/LOTUSim/assets/scenarios/"),
+);
+
+export const areasDbPath = resolveEnvPath(
+  "LOTUSIM_AREAS_DB_PATH",
+  path.join(os.homedir(), "lotusim_ws/src/LOTUSim/assets/areas/areas.sqlite"),
 );
 
 // ─── Geometry ────────────────────────────────────────────────

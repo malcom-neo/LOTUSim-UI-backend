@@ -62,6 +62,8 @@ The devShell and the package default to Node 22, matching the frontend. Node 24 
 
 All endpoints return `{ success: boolean, ... }`. Full request/response typing is in `src/routes/`.
 
+**Interactive docs:** with the backend running, open `/docs` (e.g. `http://localhost:<port>/docs`) to browse the schema and try requests from the browser; the raw spec is at `/openapi.json`. The spec is [`openapi.yaml`](openapi.yaml), written by hand: it currently covers the Areas endpoints, so update it together with `src/routes/`.
+
 | Group | Endpoints | Purpose |
 |---|---|---|
 | **Health** | `GET /health` | Liveness check |
@@ -70,8 +72,56 @@ All endpoints return `{ success: boolean, ... }`. Full request/response typing i
 | **Instances** | `GET /instances`, `GET /instance/:name`, `POST /instance`, `DELETE /instance/:name` | List/inspect/create/delete simulation instances - **see Known Issues, create/delete are currently stubs** |
 | **Runtime control** | `GET /instance/:instance/vessels`, `GET /instance/:instance/vessel?name=`, `POST /instance/:instance/vessel`, `POST /instance/:instance/vessels`, `DELETE /instance/:instance/vessels`, `POST /instance/:instance/start-scenario`, `POST /instance/:instance/stop-scenario` | Spawn/move/delete vessels via MAS commands, and launch/stop a saved scenario, against a running instance |
 | **Upload** | `POST /upload` | File upload (e.g. STL meshes for new models) |
+| **Areas** | `POST /areas`, `GET /areas`, `GET /areas/:id`, `GET /areas/lookup?lat=&lon=` | Save/list labelled GPS polygons with an optional occupancy (0–100); classify a coordinate as inside stored areas, or else sea/land from OpenStreetMap coastlines - see [Areas & Occupancy Map](#areas--occupancy-map) |
 
 Model files are also served statically at `/models/...`.
+
+---
+
+## Areas & Occupancy Map
+
+Areas of interest are GPS polygons under a label, stored in SQLite. Each area may carry an **occupancy**, an integer from 0 (free) to 100 (fully occupied) on the same scale as the map cells, or none (unknown). Request and response schemas are in [`/docs`](#api-overview).
+
+`GET /areas/lookup` returns every stored area containing the coordinate. Outside all areas it asks the public [Overpass API](https://overpass-api.de/) for OpenStreetMap coastlines and answers `sea` or `land` (inland lakes and rivers count as land). That takes seconds and fails with `502` when Overpass is busy.
+
+### ROS 2 service: `/lotusim/occupancy_map`
+
+Type `lotusim_msgs/srv/GetMap` (defined in LOTUSim's `lotusim_msgs`):
+
+```
+geographic_msgs/GeoPoint center   # map centre; altitude is ignored
+float32 resolution                # metres per cell
+uint32 width                      # cells along x (east)
+uint32 height                     # cells along y (north)
+---
+nav_msgs/OccupancyGrid map
+```
+
+```shell
+ros2 service call /lotusim/occupancy_map lotusim_msgs/srv/GetMap \
+  "{center: {latitude: 43.1, longitude: 5.9}, resolution: 50.0, width: 400, height: 400}"
+```
+
+The returned grid:
+
+| Cell value | Meaning |
+|---|---|
+| `0` | Sea |
+| `100` | Land, or a cell a coastline passes through |
+| `0`–`100` (the area's occupancy) | Cell centre inside a stored area with an occupancy - replaces the land/sea value; overlapping areas keep the highest |
+| `-1` | Cell centre inside stored areas that all have no occupancy (unknown) |
+
+- **Frame:** `header.frame_id` is the node parameter `occupancy_map.frame_id` (default `map`). The requested `center` is `(0, 0)`, x east, y north, so `info.origin` (the south-west corner) is at `(-width·resolution/2, -height·resolution/2)`.
+- **Limits:** at most 4,000,000 cells; grids crossing ±180° longitude or a pole are refused.
+- **Errors:** the response has no error field, so a failure returns an empty `0 × 0` map; the reason is in the backend log.
+- **Caching:** an identical request reuses the last land/sea grid (no new Overpass query). Stored areas are applied fresh on every call.
+
+### Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `LOTUSIM_AREAS_DB_PATH` | `~/lotusim_ws/src/LOTUSim/assets/areas/areas.sqlite` | SQLite file for areas; its folder is created if missing |
+| `OVERPASS_URL` | `https://overpass-api.de/api/interpreter` | Overpass endpoint - point it at your own instance for heavy use, as the public one is rate limited |
 
 ---
 

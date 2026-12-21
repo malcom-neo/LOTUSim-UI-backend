@@ -44,6 +44,7 @@
             std-srvs
             geometry-msgs
             geographic-msgs
+            nav-msgs
             rcl-interfaces
             rosgraph-msgs
             rcpputils
@@ -85,6 +86,7 @@
             "geographic_msgs"
             "geometry_msgs"
             "lifecycle_msgs"
+            "nav_msgs"
             "rcl_interfaces"
             "rosgraph_msgs"
             "sensor_msgs"
@@ -124,6 +126,8 @@
               export PATH=${amentEnv}/bin:$PATH
 
               ( cd node_modules/rclnodejs && node "$npm_config_node_gyp" rebuild -j "$NIX_BUILD_CORES" )
+              # --ignore-scripts skips better-sqlite3's install too; it bundles SQLite, so it builds alone.
+              ( cd node_modules/better-sqlite3 && node "$npm_config_node_gyp" rebuild -j "$NIX_BUILD_CORES" )
 
               # rclnodejs prefers a prebuild matching /etc/os-release over the one just built.
               rm -rf node_modules/rclnodejs/prebuilds
@@ -141,7 +145,7 @@
               npm prune --omit=dev --ignore-scripts
 
               mkdir -p $out/${appDir}
-              cp -r dist node_modules package.json $out/${appDir}/
+              cp -r dist node_modules package.json openapi.yaml $out/${appDir}/
               runHook postInstall
             '';
           };
