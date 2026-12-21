@@ -5,7 +5,7 @@
   "main": "dist/main.js",
   "scripts": {
     "build": "npx generate-ros-messages && tsc",
-    "setup": "npm ci --ignore-scripts && rm -rf node_modules/rclnodejs/prebuilds && npm rebuild rclnodejs",
+    "setup": "npm ci --ignore-scripts && rm -rf node_modules/rclnodejs/prebuilds && npm rebuild rclnodejs better-sqlite3",
     "start": "node dist/main.js",
     "dev": "ts-node src/main.ts",
     "format": "prettier --write \"src/**/*.ts\"",
@@ -17,20 +17,24 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "better-sqlite3": "^11.10.0",
     "cors": "^2.8.5",
     "express": "^4.21.2",
     "multer": "^2.0.1",
     "rclnodejs": "^2.1.1",
+    "swagger-ui-express": "^5.0.1",
     "ws": "^8.18.0",
     "xml2js": "^0.6.2",
     "yaml": "^2.8.2"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/jest": "^29.5.14",
     "@types/multer": "^2.0.0",
     "@types/supertest": "^7.2.0",
+    "@types/swagger-ui-express": "^4.1.8",
     "@types/ws": "^8.5.13",
     "@types/xml2js": "^0.4.14",
     "jest": "^29.7.0",
