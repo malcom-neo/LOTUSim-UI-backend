@@ -7,13 +7,18 @@ info:
     (raw spec at `GET /openapi.json`).
 
     This spec currently covers the **Areas** endpoints; the other groups are listed in the
-    README. It is written by hand: update it together with `src/routes/`.
+    README. It is written by hand: update it together with `src/routes/`. The tests
+    check it: `src/__tests__/openapi/route-coverage.test.ts` fails on a route missing
+    from it, and route tests check responses against it with `toSatisfyApiSpec()`.
 
     The ROS 2 occupancy map service (`/lotusim/occupancy_map`) is not HTTP, so it is
     described in the README instead.
   license:
     name: EPL-2.0
     url: https://www.eclipse.org/legal/epl-2.0
+
+# The API has no authentication: an empty list states that every operation is public.
+security: []
 
 servers:
   - url: /
@@ -191,7 +196,7 @@ components:
       properties:
         success: { type: boolean, enum: [false] }
         message: { type: string }
-        details: { type: string, description: Underlying error, when there is one }
+        details: { type: string, description: "Underlying error, when there is one" }
 
     GpsCoordinate:
       type: object
@@ -291,7 +296,7 @@ components:
           type: array
           description: Newest first. Items have `polygons` only with `?polygons=true`.
           items:
-            oneOf:
+            anyOf:
               - $ref: "#/components/schemas/AreaSummary"
               - $ref: "#/components/schemas/AreaWithPolygons"
 

@@ -147,30 +147,6 @@ router.get("/areas", (req: Request, res: Response): void => {
 });
 
 /**
- * GET /areas/:id
- * One area with its polygons. Registered after /areas/lookup, so "lookup" is not an id.
- */
-router.get("/areas/:id", (req: Request, res: Response): void => {
-  const areaId = Number(req.params.id);
-  if (!Number.isInteger(areaId) || areaId < 1) {
-    res.status(400).json({ success: false, message: "Area id must be a positive integer" });
-    return;
-  }
-
-  try {
-    const area = getArea(areaId);
-    if (!area) {
-      res.status(404).json({ success: false, message: `Area ${areaId} not found` });
-      return;
-    }
-    res.json({ success: true, area });
-  } catch (err: unknown) {
-    console.error("Error reading area:", err);
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
-
-/**
  * GET /areas/lookup?lat=&lon=
  * Returns every stored area containing the point ({ areaId, label }, newest first) and
  * their labels, or else whether the point is at sea or on land.
@@ -211,6 +187,30 @@ router.get("/areas/lookup", async (req: Request, res: Response): Promise<void> =
       message: "Could not determine sea or land from the Overpass API",
       details: errorMessage(err),
     });
+  }
+});
+
+/**
+ * GET /areas/:id
+ * One area with its polygons. Registered after /areas/lookup, so "lookup" is not an id.
+ */
+router.get("/areas/:id", (req: Request, res: Response): void => {
+  const areaId = Number(req.params.id);
+  if (!Number.isInteger(areaId) || areaId < 1) {
+    res.status(400).json({ success: false, message: "Area id must be a positive integer" });
+    return;
+  }
+
+  try {
+    const area = getArea(areaId);
+    if (!area) {
+      res.status(404).json({ success: false, message: `Area ${areaId} not found` });
+      return;
+    }
+    res.json({ success: true, area });
+  } catch (err: unknown) {
+    console.error("Error reading area:", err);
+    res.status(500).json({ success: false, message: errorMessage(err) });
   }
 });
 

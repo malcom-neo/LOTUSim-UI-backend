@@ -1,0 +1,6 @@
+# Problems Redocly's linter accepts on purpose; each entry says why.
+# See https://redocly.com/docs/cli/ for more information.
+openapi.yaml:
+  operation-4xx-response:
+    # GET /areas has no client error: an unknown ?polygons= value counts as "false".
+    - '#/paths/~1areas/get/responses'

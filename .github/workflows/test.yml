@@ -1,0 +1,33 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22 # same as flake.nix
+          cache: npm
+
+      # No ROS here: skip install scripts (rclnodejs' build needs ROS) and build only
+      # better-sqlite3. The tests mock src/interfaces/ros, so rclnodejs is never loaded.
+      - run: npm ci --ignore-scripts
+      - run: npm rebuild better-sqlite3
+
+      # Includes src/__tests__/openapi/route-coverage.test.ts (every route documented)
+      # and toSatisfyApiSpec checks (responses match openapi.yaml).
+      - run: npm test
+
+      # Valid OpenAPI and good practice (config: redocly.yaml, accepted problems:
+      # .redocly.lint-ignore.yaml). Pinned in package.json's lint:spec script.
+      - run: npm run lint:spec
