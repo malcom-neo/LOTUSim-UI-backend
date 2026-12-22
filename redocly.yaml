@@ -1,0 +1,8 @@
+# OpenAPI lint config: `npm run lint:spec` (also run in CI).
+# Rules: https://redocly.com/docs/cli/rules
+apis:
+  main:
+    root: ./openapi.yaml
+
+extends:
+  - recommended

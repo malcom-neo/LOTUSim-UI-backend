@@ -144,21 +144,23 @@ describe("POST /instance/:instance/start-scenario", () => {
   });
 
   it("returns 200 when launch is accepted", async () => {
-    mockLaunchScenario.mockResolvedValue(true);
+    mockLaunchScenario.mockResolvedValue({ success: true, message: "Scenario launched." });
     const res = await request(app)
       .post("/instance/sim1/start-scenario")
       .send({ scenario_name: "test.yaml" });
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
+    expect(res.body.message).toBe("Scenario launched.");
   });
 
   it("returns 400 when launch is rejected", async () => {
-    mockLaunchScenario.mockResolvedValue(false);
+    mockLaunchScenario.mockResolvedValue({ success: false, message: "Scenario not found." });
     const res = await request(app)
       .post("/instance/sim1/start-scenario")
       .send({ scenario_name: "test.yaml" });
     expect(res.status).toBe(400);
     expect(res.body.success).toBe(false);
+    expect(res.body.message).toBe("Scenario not found.");
   });
 });
 

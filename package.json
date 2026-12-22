@@ -11,7 +11,8 @@
     "format": "prettier --write \"src/**/*.ts\"",
     "format:check": "prettier --check \"src/**/*.ts\"",
     "test": "jest",
-    "test:coverage": "jest --coverage"
+    "test:coverage": "jest --coverage",
+    "lint:spec": "npx -y @redocly/cli@2.98.0 lint"
   },
   "keywords": [],
   "author": "",
@@ -38,6 +39,7 @@
     "@types/ws": "^8.5.13",
     "@types/xml2js": "^0.4.14",
     "jest": "^29.7.0",
+    "jest-openapi": "^0.14.2",
     "prettier": "^3.5.3",
     "supertest": "^7.2.2",
     "ts-jest": "^29.4.9",
