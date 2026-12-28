@@ -21,11 +21,12 @@
  *   positions, and sends MAS command goals (create, delete, move).
  * - `ROSInstances`: manages multiple RosInstance objects, providing centralized control.
  * - Utilities for creating ROS headers and processing vessel pose data.
- * - Occupancy map service: `/lotusim/occupancy_map` (lotusim_msgs/srv/GetMap) answers
+ * - Occupancy map service, one per instance: `/<instance>/occupancy_map`
+ *   (lotusim_msgs/srv/GetMap) answers
  *   with a land/sea nav_msgs/OccupancyGrid of width x height cells centred on the
- *   requested GeoPoint, generated from OpenStreetMap coastlines. Stored areas
- *   (POST /areas) set cells inside them to their occupancy (0-100), over land or sea:
- *     ros2 service call /lotusim/occupancy_map lotusim_msgs/srv/GetMap \
+ *   requested GeoPoint, generated from OpenStreetMap coastlines. The instance's
+ *   areas (POST /areas) set cells inside them to their occupancy (0-100), over land or sea:
+ *     ros2 service call /<instance>/occupancy_map lotusim_msgs/srv/GetMap \
  *       "{center: {latitude: 43.1, longitude: 5.9}, resolution: 50.0, width: 400, height: 400}"
  *   The map's frame is the parameter occupancy_map.frame_id (default "map"), with the
  *   centre GeoPoint at (0, 0), x east and y north.
@@ -146,7 +147,8 @@ export interface DiagnosticLog {
 
 // ─── Occupancy Map ───────────────────────────────────────────
 
-const OCCUPANCY_MAP_SERVICE = "/lotusim/occupancy_map";
+/** Answers an occupancy map request for one instance, through response.send(). */
+type OccupancyMapHandler = (instanceName: string, request: any, response: any) => void;
 
 /** Node parameter naming the frame the occupancy map is published in. */
 const OCCUPANCY_MAP_FRAME_PARAM = "occupancy_map.frame_id";
@@ -188,7 +190,8 @@ function fillOccupancyGridMsg(msg: any, grid: LandSeaGrid, frameId: string): voi
 // ─── RosInstance ─────────────────────────────────────────────
 
 /**
- * Manages a ROS2 action client and vessel-position subscription for one simulation instance.
+ * Manages the ROS2 action clients, vessel-position subscription and occupancy map service
+ * of one simulation instance.
  */
 class RosInstance {
   readonly #instanceName: string;
@@ -200,12 +203,13 @@ class RosInstance {
   readonly #masArrayCmdClient: rclnodejs.ActionClient<"lotusim_msgs/action/MASCmdArray">;
   readonly #scenarioLaunchClient: rclnodejs.Client<"lotusim_msgs/srv/String">;
   readonly #scenarioStopClient: rclnodejs.Client<"std_srvs/srv/Trigger">;
+  readonly #occupancyMapService: rclnodejs.Service;
   readonly #vesselModelMap: Map<string, string> = new Map();
   readonly #vesselSensors: Map<string, SensorEntry[]> = new Map();
   readonly #powerStatusMap: Map<string, VesselPowerStatus> = new Map();
   readonly #powerSubs: Map<string, rclnodejs.Subscription> = new Map();
 
-  constructor(node: rclnodejs.Node, instanceName: string = "") {
+  constructor(node: rclnodejs.Node, instanceName: string, onOccupancyMap: OccupancyMapHandler) {
     this.#instanceName = instanceName;
     this.#node = node;
 
@@ -231,6 +235,14 @@ class RosInstance {
     this.#scenarioStopClient = node.createClient(
       "std_srvs/srv/Trigger",
       `${instanceName}/stop_scenario`,
+    );
+    this.#occupancyMapService = node.createService(
+      "lotusim_msgs/srv/GetMap",
+      `${instanceName}/occupancy_map`,
+      // Returns nothing: rclnodejs sends a callback's return value at once.
+      (request: any, response: any) => {
+        onOccupancyMap(instanceName, request, response);
+      },
     );
   }
 
@@ -268,6 +280,7 @@ class RosInstance {
 
   destroy(): void {
     this.#node.destroySubscription(this.#poseSub);
+    this.#node.destroyService(this.#occupancyMapService);
     this.#powerSubs.forEach((sub) => this.#node.destroySubscription(sub));
     this.#powerSubs.clear();
     this.#masCmdClient.destroy();
@@ -498,9 +511,8 @@ export class ROSInstances {
   readonly #instanceMap: Map<string, RosInstance> = new Map();
   readonly #node: rclnodejs.Node;
   readonly #logSub: rclnodejs.Subscription;
-  readonly #occupancyMapService: rclnodejs.Service;
-  /** Last land/sea grid requested, so repeated calls for the same area skip Overpass.
-   * Stored areas are applied on top at each call, not cached. */
+  /** Last land/sea grid requested by any instance, so repeated calls for the same place
+   * skip Overpass. The instance's areas are applied on top at each call, not cached. */
   #occupancyMapCache: { key: string; grid: Promise<LandSeaGrid> } | null = null;
 
   constructor() {
@@ -514,11 +526,6 @@ export class ROSInstances {
       this.#diagnosticsCB.bind(this),
     );
     this.#declareOccupancyMapParameters();
-    this.#occupancyMapService = this.#node.createService(
-      "lotusim_msgs/srv/GetMap",
-      OCCUPANCY_MAP_SERVICE,
-      this.#occupancyMapCB.bind(this),
-    );
     this.startNode();
   }
 
@@ -590,28 +597,22 @@ export class ROSInstances {
     return this.#occupancyMapCache.grid;
   }
 
-  #occupancyMapCB(request: any, response: any): void {
-    // rclnodejs sends a callback's return value at once, so return nothing and answer
-    // through response.send() once the grid is ready.
-    void this.#serveOccupancyMap(request, response);
-  }
-
-  async #serveOccupancyMap(request: any, response: any): Promise<void> {
+  async #serveOccupancyMap(instanceName: string, request: any, response: any): Promise<void> {
     const reply = new GetMapSrv.Response();
     let frameId = "map";
     try {
       frameId = (this.#node.getParameter(OCCUPANCY_MAP_FRAME_PARAM)?.value as string) ?? "map";
       const landSea = await this.#getOccupancyGrid(request);
       // Applied on every call, outside the cache, so newly saved areas show up at once.
-      const grid = { ...landSea, data: applyAreaOccupancy(landSea) };
+      const grid = { ...landSea, data: applyAreaOccupancy(landSea, instanceName) };
       fillOccupancyGridMsg(reply.map, grid, frameId);
       console.log(
-        `[occupancy_map] ${grid.width} x ${grid.height} cells at ${grid.resolutionM} m, ` +
+        `[${instanceName}] Occupancy map: ${grid.width} x ${grid.height} cells at ${grid.resolutionM} m, ` +
           `${grid.coastlineWayCount} coastline ways`,
       );
     } catch (err) {
       // The response has no error field: an empty map (0 x 0) signals the failure.
-      console.error(`[occupancy_map] Could not generate the map: ${errorMessage(err)}`);
+      console.error(`[${instanceName}] Could not generate the occupancy map: ${errorMessage(err)}`);
       reply.map.header = getHeaderMsg();
       reply.map.header.frame_id = frameId;
     }
@@ -624,7 +625,6 @@ export class ROSInstances {
     try {
       this.#instanceMap.forEach((instance) => instance.destroy());
       this.#instanceMap.clear();
-      this.#node.destroyService(this.#occupancyMapService);
       this.#node.destroy();
       console.log("ROS node stopped successfully.");
     } catch (err) {
@@ -671,7 +671,10 @@ export class ROSInstances {
       console.warn(`Instance '${name}' already exists.`);
       return;
     }
-    this.#instanceMap.set(name, new RosInstance(this.#node, name));
+    const instance = new RosInstance(this.#node, name, (instanceName, request, response) => {
+      void this.#serveOccupancyMap(instanceName, request, response);
+    });
+    this.#instanceMap.set(name, instance);
   }
 
   /** Removes an instance and cleans up its ROS resources. No-ops if not found. */

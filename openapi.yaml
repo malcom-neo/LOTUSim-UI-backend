@@ -9,7 +9,7 @@ info:
     This spec is written by hand: update it together with `src/routes/`. The tests check it: `src/__tests__/openapi/route-coverage.test.ts` fails on a route missing
     from it, and route tests check responses against it with `toSatisfyApiSpec()`.
 
-    The ROS 2 occupancy map service (`/lotusim/occupancy_map`) is not HTTP, so it is
+    The ROS 2 occupancy map service (`/<instance>/occupancy_map`) is not HTTP, so it is
     described in the README instead.
   license:
     name: EPL-2.0
@@ -39,8 +39,8 @@ tags:
       scenario. These need LOTUSim to be running.
   - name: Areas
     description: |
-      Labelled areas of interest: GPS polygons stored in SQLite, each area with an
-      optional occupancy used by the ROS occupancy map. Coordinates outside any stored
+      Labelled areas of interest: GPS polygons stored in SQLite, each area belonging to one
+      simulation instance, with an optional occupancy used by its ROS occupancy map. Coordinates outside any stored
       area are classified as sea or land from OpenStreetMap coastlines (Overpass API).
 
 paths:
@@ -681,7 +681,9 @@ paths:
     post:
       tags: [Areas]
       summary: Save an area
-      description: Saves one or more polygons under one label. Labels need not be unique.
+      description: |
+        Saves one or more polygons under one label, for one simulation instance. Labels need
+        not be unique. The instance does not have to be running.
       operationId: createArea
       requestBody:
         required: true
@@ -693,6 +695,7 @@ paths:
               withOccupancy:
                 summary: Area at occupancy 80 (of 100)
                 value:
+                  instance: lotusim
                   label: Restricted zone
                   occupancy: 80
                   polygons:
@@ -702,6 +705,7 @@ paths:
               unknownOccupancy:
                 summary: Label only (cells unknown on the occupancy map)
                 value:
+                  instance: lotusim
                   label: Harbour
                   polygons:
                     - - { lat: 43.12, lon: 5.92 }
@@ -723,9 +727,15 @@ paths:
     get:
       tags: [Areas]
       summary: List areas
-      description: Every stored area, newest first. Polygons are included only on request.
+      description: Stored areas, newest first. Polygons are included only on request.
       operationId: listAreas
       parameters:
+        - name: instance
+          in: query
+          required: false
+          description: Only this instance's areas; omitted, the areas of every instance.
+          schema: { type: string, minLength: 1 }
+          example: lotusim
         - name: polygons
           in: query
           required: false
@@ -741,6 +751,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ListAreasResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "500":
           $ref: "#/components/responses/ServerError"
 
@@ -750,12 +762,7 @@ paths:
       summary: Get one area with its polygons
       operationId: getArea
       parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
-            minimum: 1
+        - $ref: "#/components/parameters/AreaId"
       responses:
         "200":
           description: The area
@@ -763,6 +770,60 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/GetAreaResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: No area with this id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+    patch:
+      tags: [Areas]
+      summary: Change an area's label
+      operationId: renameArea
+      parameters:
+        - $ref: "#/components/parameters/AreaId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenameAreaRequest"
+      responses:
+        "200":
+          description: Label changed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: No area with this id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+    delete:
+      tags: [Areas]
+      summary: Delete an area and its polygons
+      operationId: deleteArea
+      parameters:
+        - $ref: "#/components/parameters/AreaId"
+      responses:
+        "200":
+          description: Area deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
@@ -794,6 +855,12 @@ paths:
           required: true
           schema: { type: number, minimum: -180, maximum: 180 }
           example: 5.92
+        - name: instance
+          in: query
+          required: false
+          description: Only this instance's areas; omitted, the areas of every instance.
+          schema: { type: string, minLength: 1 }
+          example: lotusim
       responses:
         "200":
           description: Matching areas, or sea/land
@@ -821,6 +888,13 @@ paths:
 
 components:
   parameters:
+    AreaId:
+      name: id
+      in: path
+      required: true
+      description: Area id, from `GET /areas`.
+      schema: { type: integer, minimum: 1 }
+      example: 3
     ModelName:
       name: name
       in: path
@@ -1563,8 +1637,13 @@ components:
 
     CreateAreaRequest:
       type: object
-      required: [label, polygons]
+      required: [instance, label, polygons]
       properties:
+        instance:
+          type: string
+          minLength: 1
+          description: Instance the area belongs to, from `GET /instances`. Trimmed.
+          example: lotusim
         label:
           type: string
           minLength: 1
@@ -1576,6 +1655,16 @@ components:
             $ref: "#/components/schemas/Polygon"
         occupancy:
           $ref: "#/components/schemas/Occupancy"
+
+    RenameAreaRequest:
+      type: object
+      required: [label]
+      properties:
+        label:
+          type: string
+          minLength: 1
+          description: Trimmed before saving; need not be unique.
+          example: Harbour
 
     CreateAreaResponse:
       type: object
@@ -1590,9 +1679,16 @@ components:
 
     AreaMatch:
       type: object
-      required: [areaId, label, occupancy]
+      required: [areaId, instance, label, occupancy]
       properties:
         areaId: { type: integer, example: 3 }
+        instance:
+          type: string
+          nullable: true
+          description: |
+            Instance the area belongs to. `null` for areas saved before areas had an
+            instance: no instance uses them.
+          example: lotusim
         label: { type: string, example: Restricted zone }
         occupancy:
           $ref: "#/components/schemas/Occupancy"
