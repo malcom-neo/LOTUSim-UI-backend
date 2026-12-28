@@ -43,6 +43,15 @@ export const defaultsPath = resolveEnvPath(
   path.join(os.homedir(), "lotusim_ws/src/LOTUSim/systems/lotusim_common/include/lotusim_common/lotusim_defaults.yaml"),
 );
 
+// ─── File names ──────────────────────────────────────────────
+
+/**
+ * True if `name` is a single file or folder name. Check any name that comes from a request
+ * with this before joining it to a data folder: "../x" or "a/b" would reach outside it.
+ */
+export const isPlainFileName = (name: unknown): name is string =>
+  typeof name === "string" && name !== "" && name !== "." && name !== ".." && !/[/\\\0]/.test(name);
+
 // ─── Geometry ────────────────────────────────────────────────
 
 /**

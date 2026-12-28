@@ -34,37 +34,7 @@ const DOCS_ROUTES = new Set(["GET /openapi.json"]);
  * Routes served but not documented yet. Only ever shrink this list: document a route in
  * openapi.yaml, then delete its line here. Do not add new routes to it.
  */
-const UNDOCUMENTED = new Set<string>([
-  "GET /health",
-  // instances-routes.ts
-  "GET /instances",
-  "GET /instance/{name}",
-  "POST /instance",
-  "DELETE /instance/{name}",
-  // simulation-runtime-routes.ts
-  "GET /instance/{instance}/vessels",
-  "GET /instance/{instance}/vessel",
-  "POST /instance/{instance}/vessel",
-  "POST /instance/{instance}/vessels",
-  "DELETE /instance/{instance}/vessels",
-  "POST /instance/{instance}/start-scenario",
-  "POST /instance/{instance}/stop-scenario",
-  "GET /instance/{instance}/running-scenario",
-  // models-routes.ts
-  "GET /models",
-  "GET /model/{name}",
-  "POST /model",
-  "DELETE /model/{name}",
-  "DELETE /model",
-  // scenarios-routes.ts
-  "GET /scenarios",
-  "GET /scenario/{file_name}",
-  "POST /scenario",
-  "PUT /scenario/{file_name}",
-  "DELETE /scenario/{name}",
-  // upload-routes.ts
-  "POST /upload",
-]);
+const UNDOCUMENTED = new Set<string>([]);
 
 const HTTP_METHODS = ["get", "put", "post", "delete", "patch", "head", "options", "trace"];
 

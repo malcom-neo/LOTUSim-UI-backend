@@ -4,3 +4,12 @@ openapi.yaml:
   operation-4xx-response:
     # GET /areas has no client error: an unknown ?polygons= value counts as "false".
     - '#/paths/~1areas/get/responses'
+    # These have no client error either: nothing to validate, or a stub that always succeeds.
+    - '#/paths/~1health/get/responses'
+    - '#/paths/~1models/get/responses'
+    - '#/paths/~1scenarios/get/responses'
+    - '#/paths/~1instances/get/responses'
+    - '#/paths/~1instance~1{name}/get/responses'
+    - '#/paths/~1instance~1{name}/delete/responses'
+    # Clearing an unknown instance's vessels still answers 200.
+    - '#/paths/~1instance~1{instance}~1vessels/delete/responses'

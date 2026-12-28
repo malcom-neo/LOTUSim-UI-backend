@@ -1,5 +1,6 @@
 import multer from "multer";
 import path from "path";
+import { randomUUID } from "crypto";
 import fs from "fs";
 import { modelsPath } from "../utils";
 
@@ -11,7 +12,7 @@ const storage = multer.diskStorage({
     cb(null, modelsPath);
   },
   filename: (req, file, cb) => {
-    cb(null, `${file.fieldname}-${Date.now()}${path.extname(file.originalname)}`);
+    cb(null, `upload-${randomUUID()}${path.extname(file.originalname)}`);
   },
 });
 

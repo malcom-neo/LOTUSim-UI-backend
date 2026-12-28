@@ -18,7 +18,7 @@ import { Router, Request, Response } from "express";
 import { MASCmdRequest, MASCmdArrayRequest, rosInstances } from "../interfaces/ros";
 import { VesselPosition } from "../interfaces/geometry";
 import { Scenario } from "../interfaces/lotusim/scenario";
-import { errorMessage, scenariosPath } from "../utils";
+import { errorMessage, isPlainFileName, scenariosPath } from "../utils";
 
 const router = Router();
 
@@ -108,6 +108,10 @@ router.post(
 
       if (!scenario_name) {
         res.status(400).json({ success: false, message: "scenario_name is required." });
+        return;
+      }
+      if (!isPlainFileName(scenario_name)) {
+        res.status(400).json({ success: false, message: "Invalid scenario_name." });
         return;
       }
 
