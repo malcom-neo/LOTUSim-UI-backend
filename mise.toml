@@ -1,0 +1,81 @@
+[env]
+# The LOTUSim checkout whose install/ provides lotusim_msgs. LOTUSim's own devShell
+# exports this already; otherwise assume it sits beside this repo.
+LOTUSIM_PATH = "{{ get_env(name='LOTUSIM_PATH', default=config_root ~ '/../LOTUSim') }}"
+
+[tasks.setup]
+description = "Install npm dependencies and compile rclnodejs against the devShell's ROS"
+dir = "{{config_root}}"
+shell = "bash -c"
+run = "nix develop . --command npm run setup"
+
+[tasks.msgs]
+description = "Generate the JS bindings for the ROS messages built in $LOTUSIM_PATH/install"
+dir = "{{config_root}}"
+shell = "bash -c"
+run = '''
+install="$LOTUSIM_PATH/install"
+if [ ! -d "$install/share/lotusim_msgs" ]; then
+  echo "No lotusim_msgs in $install - run 'mise run build' in LOTUSim first," >&2
+  echo "or point LOTUSIM_PATH at the right checkout." >&2
+  exit 1
+fi
+if [ ! -d node_modules/rclnodejs ]; then
+  echo "rclnodejs is not installed - run 'mise run setup' first." >&2
+  exit 1
+fi
+
+# This repo's devShell has core ROS messages only, so put the workspace in front.
+# Exported inside the shell, because `nix develop` resets these variables.
+export LOTUSIM_INSTALL="$install"
+nix develop . --command bash -c '
+  export AMENT_PREFIX_PATH="$LOTUSIM_INSTALL:$AMENT_PREFIX_PATH"
+  export LD_LIBRARY_PATH="$LOTUSIM_INSTALL/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  npx --no-install generate-ros-messages
+' || exit 1
+
+# The generator swallows its own errors and exits 0, so check that every LOTUSim
+# interface the source names was really generated.
+missing=0
+for iface in $(grep -rhoE "\"lotusim_[a-z_]+/(msg|srv|action)/[A-Za-z0-9]+\"" src | tr -d '"' | sort -u); do
+  if [ ! -f "node_modules/rclnodejs/generated/${iface%%/*}/${iface//\//__}.js" ]; then
+    echo "Missing: $iface" >&2
+    missing=1
+  fi
+done
+if [ "$missing" -ne 0 ]; then
+  echo "The interfaces above are used in src/ but were not generated from $install." >&2
+  echo "Check they are listed in the package's CMakeLists.txt, then rebuild LOTUSim." >&2
+  exit 1
+fi
+echo "Generated the bindings from $install"
+'''
+
+[tasks.dev]
+description = "Start the server from source with ts-node (no build needed)"
+dir = "{{config_root}}"
+shell = "bash -c"
+run = '''
+export LOTUSIM_INSTALL="$LOTUSIM_PATH/install"
+if [ ! -d "$LOTUSIM_INSTALL/share/lotusim_msgs" ]; then
+  echo "No lotusim_msgs in $LOTUSIM_INSTALL - run 'mise run build' in LOTUSim first." >&2
+  exit 1
+fi
+if [ ! -d node_modules/rclnodejs/generated/lotusim_msgs ]; then
+  echo "No LOTUSim bindings - run 'mise run setup' (first time), then 'mise run msgs'." >&2
+  exit 1
+fi
+
+# The server's own fallbacks point at ~/lotusim_ws, so use the LOTUSim checkout instead.
+export LOTUSIM_MODELS_PATH="${LOTUSIM_MODELS_PATH:-$LOTUSIM_PATH/assets/models/}"
+export LOTUSIM_SCENARIOS_PATH="${LOTUSIM_SCENARIOS_PATH:-$LOTUSIM_PATH/assets/scenarios}"
+export LOTUSIM_AREAS_DB_PATH="${LOTUSIM_AREAS_DB_PATH:-$LOTUSIM_PATH/assets/areas/areas.sqlite}"
+# Same transport as LOTUSim, or the two may not discover each other.
+export FASTDDS_BUILTIN_TRANSPORTS="${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}"
+
+exec nix develop . --command bash -c '
+  export AMENT_PREFIX_PATH="$LOTUSIM_INSTALL:$AMENT_PREFIX_PATH"
+  export LD_LIBRARY_PATH="$LOTUSIM_INSTALL/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  exec npx --no-install ts-node src/main.ts
+'
+'''
