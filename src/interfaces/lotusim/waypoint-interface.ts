@@ -20,14 +20,10 @@ export class WaypointFollowerInterface {
     lines.push(`${inner}<loop>${this.loop}</loop>`);
 
     if (this.mode === "waypoints") {
+      lines.push(`${inner}<linear_accel_limit>${this.linearAccelLimit}</linear_accel_limit>`);
+      lines.push(`${inner}<angular_accel_limit>${this.angularAccelLimit}</angular_accel_limit>`);
       lines.push(
-        `${inner}<linear_acceleration_limit>${this.linearAccelLimit}</linear_acceleration_limit>`,
-      );
-      lines.push(
-        `${inner}<angular_acceleration_limit>${this.angularAccelLimit}</angular_acceleration_limit>`,
-      );
-      lines.push(
-        `${inner}<angular_velocity_limit>${this.angularVelLimit}</angular_velocity_limit>`,
+        `${inner}<angular_velocities_limits>${this.angularVelLimit}</angular_velocities_limits>`,
       );
       lines.push(`${inner}<waypoints>`);
       for (const wp of this.waypoints) {

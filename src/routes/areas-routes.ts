@@ -14,28 +14,33 @@
  * ************************************************************************************
  *
  * Stores labelled areas of interest (GPS polygons) in a SQLite file and classifies
- * GPS coordinates against them.
+ * GPS coordinates against them. Each area belongs to one simulation instance.
  *
  * Endpoints:
  * - POST /areas          -> Save one or more polygons under a label.
- *                           Body: { label: string, polygons: { lat, lon }[][],
+ *                           Body: { instance: string, label: string,
+ *                                   polygons: { lat, lon }[][],
  *                                   occupancy?: integer 0..100 or null; omitted or
  *                                   null means unknown }
  * - GET  /areas/lookup   -> Classify a coordinate: ?lat=<deg>&lon=<deg>
  *                           Inside stored polygons -> every matching area, newest first:
- *                           areas: { areaId, label, occupancy }[], plus labels: string[]
+ *                           areas: { areaId, instance, label, occupancy }[], plus labels: string[]
  *                           (the same labels, in the same order).
  *                           Otherwise -> "sea" or "land", from OpenStreetMap coastline
  *                           data fetched through the public Overpass API.
+ *                           ?instance=<name> looks only at that instance's areas.
  * - GET  /areas          -> List all areas (no polygons), newest first.
  *                           ?polygons=true includes each area's polygons.
+ *                           ?instance=<name> lists only that instance's areas.
  * - GET  /areas/:id      -> One area with its polygons; 404 if there is none.
+ * - PATCH /areas/:id     -> Change the label. Body: { label: string }
+ * - DELETE /areas/:id    -> Delete the area and its polygons.
  *
  * Notes:
  * - Storage is ../geo/areas-store (SQLite); sea or land comes from
  *   ../geo/land-sea-map (OSM coastlines through Overpass).
- * - Occupancy sets the occupancy map (ROS service /lotusim/occupancy_map) inside the
- *   area to its occupancy, over land or sea, or to unknown (-1) when the area has no
+ * - Occupancy sets the occupancy map (ROS service /<instance>/occupancy_map) inside
+ *   the area to its occupancy, over land or sea, or to unknown (-1) when the area has no
  *   occupancy; it does not change the lookup.
  */
 
@@ -43,11 +48,13 @@ import { Router, Request, Response } from "express";
 import { errorMessage } from "../utils";
 import { classifySurface, GpsCoordinate } from "../geo/land-sea-map";
 import {
+  deleteArea,
   findAreasContaining,
   getArea,
   listAreas,
   listAreasWithPolygons,
   openRing,
+  renameArea,
   saveArea,
 } from "../geo/areas-store";
 
@@ -56,6 +63,8 @@ const router = Router();
 // ─── Types ───────────────────────────────────────────────────
 
 export interface CreateAreaRequestBody {
+  /** Simulation instance the area belongs to, as GET /instances names it. */
+  instance: string;
   label: string;
   polygons: GpsCoordinate[][];
   /** 0 (free) to 100 (fully occupied), applied inside the area on the occupancy map.
@@ -75,9 +84,25 @@ const isValidLat = (v: unknown): v is number =>
 const isValidLon = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v) && v >= -180 && v <= 180;
 
+const isNonBlankString = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+
+/** ?instance= may be left out, but not blank or repeated. */
+const isValidInstanceFilter = (v: unknown): v is string | undefined =>
+  v === undefined || isNonBlankString(v);
+
+const INVALID_INSTANCE_FILTER = "Query parameter instance must be one instance name";
+
+/** The :id of the path, or null after answering 400 when it is not a positive integer. */
+const parseAreaId = (req: Request, res: Response): number | null => {
+  const areaId = Number(req.params.id);
+  if (Number.isInteger(areaId) && areaId >= 1) return areaId;
+  res.status(400).json({ success: false, message: "Area id must be a positive integer" });
+  return null;
+};
+
 const validateCreateAreaRequest = (body: CreateAreaRequestBody): ValidationResult => {
-  if (!body || typeof body.label !== "string" || !body.label.trim())
-    return invalid("Missing or invalid field: label");
+  if (!isNonBlankString(body?.instance)) return invalid("Missing or invalid field: instance");
+  if (!isNonBlankString(body.label)) return invalid("Missing or invalid field: label");
   if (!Array.isArray(body.polygons) || body.polygons.length === 0)
     return invalid("Missing or invalid field: polygons (expected an array of polygons)");
   if (
@@ -104,7 +129,7 @@ const validateCreateAreaRequest = (body: CreateAreaRequestBody): ValidationResul
 
 /**
  * POST /areas
- * Saves the polygons under one label.
+ * Saves the polygons under one label, for one instance.
  */
 router.post("/areas", (req: Request, res: Response): void => {
   try {
@@ -116,7 +141,7 @@ router.post("/areas", (req: Request, res: Response): void => {
     }
 
     const occupancy = body.occupancy ?? null;
-    const areaId = saveArea(body.label, body.polygons, occupancy);
+    const areaId = saveArea(body.instance, body.label, body.polygons, occupancy);
     res.status(201).json({
       success: true,
       message: `Area '${body.label.trim()}' saved`,
@@ -131,14 +156,22 @@ router.post("/areas", (req: Request, res: Response): void => {
 });
 
 /**
- * GET /areas                 -> every area: { areaId, label, occupancy, createdAt, polygonCount }
+ * GET /areas                 -> every area: { areaId, instance, label, occupancy, createdAt,
+ *                               polygonCount }
  * GET /areas?polygons=true   -> the same, each with its polygons
+ * GET /areas?instance=<name> -> only that instance's areas
  * Newest first.
  */
 router.get("/areas", (req: Request, res: Response): void => {
+  const { instance } = req.query;
+  if (!isValidInstanceFilter(instance)) {
+    res.status(400).json({ success: false, message: INVALID_INSTANCE_FILTER });
+    return;
+  }
+
   try {
     const withPolygons = req.query.polygons === "true";
-    const areas = withPolygons ? listAreasWithPolygons() : listAreas();
+    const areas = withPolygons ? listAreasWithPolygons(instance) : listAreas(instance);
     res.json({ success: true, count: areas.length, areas });
   } catch (err: unknown) {
     console.error("Error listing areas:", err);
@@ -147,8 +180,9 @@ router.get("/areas", (req: Request, res: Response): void => {
 });
 
 /**
- * GET /areas/lookup?lat=&lon=
- * Returns every stored area containing the point ({ areaId, label }, newest first) and
+ * GET /areas/lookup?lat=&lon=[&instance=]
+ * Returns every stored area containing the point (newest first; only the instance's when
+ * one is given) and
  * their labels, or else whether the point is at sea or on land.
  */
 router.get("/areas/lookup", async (req: Request, res: Response): Promise<void> => {
@@ -162,10 +196,15 @@ router.get("/areas/lookup", async (req: Request, res: Response): Promise<void> =
     });
     return;
   }
+  const { instance } = req.query;
+  if (!isValidInstanceFilter(instance)) {
+    res.status(400).json({ success: false, message: INVALID_INSTANCE_FILTER });
+    return;
+  }
   const point = { lat, lon };
 
   try {
-    const areas = findAreasContaining(point);
+    const areas = findAreasContaining(point, instance);
     if (areas.length > 0) {
       const labels = areas.map((area) => area.label);
       res.json({ success: true, lat, lon, source: "area", areas, labels });
@@ -195,11 +234,8 @@ router.get("/areas/lookup", async (req: Request, res: Response): Promise<void> =
  * One area with its polygons. Registered after /areas/lookup, so "lookup" is not an id.
  */
 router.get("/areas/:id", (req: Request, res: Response): void => {
-  const areaId = Number(req.params.id);
-  if (!Number.isInteger(areaId) || areaId < 1) {
-    res.status(400).json({ success: false, message: "Area id must be a positive integer" });
-    return;
-  }
+  const areaId = parseAreaId(req, res);
+  if (areaId === null) return;
 
   try {
     const area = getArea(areaId);
@@ -210,6 +246,51 @@ router.get("/areas/:id", (req: Request, res: Response): void => {
     res.json({ success: true, area });
   } catch (err: unknown) {
     console.error("Error reading area:", err);
+    res.status(500).json({ success: false, message: errorMessage(err) });
+  }
+});
+
+/**
+ * PATCH /areas/:id
+ * Changes the area's label.
+ */
+router.patch("/areas/:id", (req: Request, res: Response): void => {
+  const areaId = parseAreaId(req, res);
+  if (areaId === null) return;
+  const label: unknown = req.body?.label;
+  if (!isNonBlankString(label)) {
+    res.status(400).json({ success: false, message: "Missing or invalid field: label" });
+    return;
+  }
+
+  try {
+    if (!renameArea(areaId, label)) {
+      res.status(404).json({ success: false, message: `Area ${areaId} not found` });
+      return;
+    }
+    res.json({ success: true, message: `Area ${areaId} renamed to '${label.trim()}'` });
+  } catch (err: unknown) {
+    console.error("Error renaming area:", err);
+    res.status(500).json({ success: false, message: errorMessage(err) });
+  }
+});
+
+/**
+ * DELETE /areas/:id
+ * Deletes the area and its polygons.
+ */
+router.delete("/areas/:id", (req: Request, res: Response): void => {
+  const areaId = parseAreaId(req, res);
+  if (areaId === null) return;
+
+  try {
+    if (!deleteArea(areaId)) {
+      res.status(404).json({ success: false, message: `Area ${areaId} not found` });
+      return;
+    }
+    res.json({ success: true, message: `Area ${areaId} deleted` });
+  } catch (err: unknown) {
+    console.error("Error deleting area:", err);
     res.status(500).json({ success: false, message: errorMessage(err) });
   }
 });

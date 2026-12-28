@@ -18,6 +18,7 @@ import fs from "fs";
 import path from "path";
 import request from "supertest";
 import express from "express";
+import Database from "better-sqlite3";
 import "../openapi/spec";
 
 jest.mock("../../utils", () => {
@@ -41,6 +42,8 @@ jest.mock("../../geo/land-sea-map", () => ({
 
 import { areasDbPath } from "../../utils";
 import areasRouter from "../../routes/areas-routes";
+import { applyAreaOccupancy } from "../../geo/areas-store";
+import { LandSeaGrid } from "../../geo/land-sea-map";
 
 const app = express();
 app.use(express.json());
@@ -53,7 +56,25 @@ const triangle = [
   { lat: 43.1, lon: 6.0 },
 ];
 
-const createArea = (body: object) => request(app).post("/areas").send(body);
+/** Saves for instance "alpha" unless the body names another. */
+const createArea = (body: object) =>
+  request(app)
+    .post("/areas")
+    .send({ instance: "alpha", ...body });
+
+/** A file from before areas had an instance or an occupancy, with one area in it. */
+beforeAll(() => {
+  const old = new Database(areasDbPath);
+  old.exec(`
+    CREATE TABLE areas (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      label      TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    INSERT INTO areas (label) VALUES ('Before instances');
+  `);
+  old.close();
+});
 
 afterAll(() => {
   fs.rmSync(path.dirname(areasDbPath), { recursive: true, force: true });
@@ -82,6 +103,8 @@ describe("POST /areas", () => {
   });
 
   it.each([
+    ["instance is missing", { instance: undefined, label: "x", polygons: [triangle] }],
+    ["instance is blank", { instance: " ", label: "x", polygons: [triangle] }],
     ["label is missing", { polygons: [triangle] }],
     ["polygons is empty", { label: "x", polygons: [] }],
     ["occupancy is out of range", { label: "x", occupancy: 101, polygons: [triangle] }],
@@ -121,6 +144,55 @@ describe("GET /areas", () => {
   });
 });
 
+describe("areas saved before areas had an instance", () => {
+  it("are kept, with a null instance", async () => {
+    const res = await request(app).get("/areas/1");
+    expect(res.body.area).toMatchObject({ label: "Before instances", instance: null });
+    expect(res).toSatisfyApiSpec();
+  });
+});
+
+describe("GET /areas?instance=", () => {
+  beforeAll(async () => {
+    await createArea({ instance: "bravo", label: "Bravo only", polygons: [triangle] });
+  });
+
+  it.each(["", "&polygons=true"])("lists only that instance's areas (%s)", async (extra) => {
+    const res = await request(app).get(`/areas?instance=bravo${extra}`);
+    expect(res.status).toBe(200);
+    expect(res.body.areas).toHaveLength(1);
+    expect(res.body.areas[0]).toMatchObject({ instance: "bravo", label: "Bravo only" });
+    expect(res).toSatisfyApiSpec();
+  });
+
+  it("returns 400 when instance is blank", async () => {
+    const res = await request(app).get("/areas?instance=");
+    expect(res.status).toBe(400);
+    expect(res).toSatisfyApiSpec();
+  });
+
+  it("narrows the lookup too", async () => {
+    const res = await request(app).get("/areas/lookup?lat=43.1&lon=5.9&instance=bravo");
+    expect(res.body.labels).toEqual(["Bravo only"]);
+    expect(res).toSatisfyApiSpec();
+  });
+
+  it("applies only that instance's areas to the occupancy map", async () => {
+    await createArea({ instance: "charlie", label: "x", occupancy: 70, polygons: [triangle] });
+    // One 10 m cell inside the triangle, at sea.
+    const grid = {
+      bounds: { south: 43.1, west: 5.9, north: 43.10009, east: 5.900123 },
+      resolutionM: 10,
+      width: 1,
+      height: 1,
+      data: new Int8Array([0]),
+      coastlineWayCount: 0,
+    } as LandSeaGrid;
+    expect([...applyAreaOccupancy(grid, "charlie")]).toEqual([70]);
+    expect([...applyAreaOccupancy(grid, "delta")]).toEqual([0]);
+  });
+});
+
 // ─── GET /areas/:id ───────────────────────────────────────────
 
 describe("GET /areas/:id", () => {
@@ -144,6 +216,51 @@ describe("GET /areas/:id", () => {
 
   it("returns 400 for an id that is not a positive integer", async () => {
     const res = await request(app).get("/areas/0");
+    expect(res.status).toBe(400);
+    expect(res).toSatisfyApiSpec();
+  });
+});
+
+// ─── PATCH and DELETE /areas/:id ─────────────────────────────
+
+describe("PATCH /areas/:id", () => {
+  it("changes only the label", async () => {
+    const { body } = await createArea({ label: "Old", occupancy: 5, polygons: [triangle] });
+    const res = await request(app).patch(`/areas/${body.areaId}`).send({ label: " New " });
+    expect(res.status).toBe(200);
+    expect(res).toSatisfyApiSpec();
+
+    const { body: after } = await request(app).get(`/areas/${body.areaId}`);
+    expect(after.area).toMatchObject({ label: "New", occupancy: 5, instance: "alpha" });
+    expect(after.area.polygons).toEqual([triangle]);
+  });
+
+  it.each([
+    ["the label is blank", "/areas/1", { label: " " }, 400],
+    ["the id is not a positive integer", "/areas/abc", { label: "x" }, 400],
+    ["there is no such area", "/areas/999999", { label: "x" }, 404],
+  ])("refuses when %s", async (_case, url, body, status) => {
+    const res = await request(app).patch(url).send(body);
+    expect(res.status).toBe(status);
+    expect(res).toSatisfyApiSpec();
+  });
+});
+
+describe("DELETE /areas/:id", () => {
+  it("deletes the area, and answers 404 the second time", async () => {
+    const { body } = await createArea({ label: "Gone", polygons: [triangle] });
+    const res = await request(app).delete(`/areas/${body.areaId}`);
+    expect(res.status).toBe(200);
+    expect(res).toSatisfyApiSpec();
+
+    expect((await request(app).get(`/areas/${body.areaId}`)).status).toBe(404);
+    const again = await request(app).delete(`/areas/${body.areaId}`);
+    expect(again.status).toBe(404);
+    expect(again).toSatisfyApiSpec();
+  });
+
+  it("returns 400 for an id that is not a positive integer", async () => {
+    const res = await request(app).delete("/areas/0");
     expect(res.status).toBe(400);
     expect(res).toSatisfyApiSpec();
   });

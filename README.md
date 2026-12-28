@@ -72,7 +72,7 @@ All endpoints return `{ success: boolean, ... }`. Full request/response typing i
 | **Instances** | `GET /instances`, `GET /instance/:name`, `POST /instance`, `DELETE /instance/:name` | List/inspect/create/delete simulation instances - **see Known Issues, create/delete are currently stubs** |
 | **Runtime control** | `GET /instance/:instance/vessels`, `GET /instance/:instance/vessel?name=`, `POST /instance/:instance/vessel`, `POST /instance/:instance/vessels`, `DELETE /instance/:instance/vessels`, `POST /instance/:instance/start-scenario`, `POST /instance/:instance/stop-scenario`, `GET /instance/:instance/running-scenario` | Spawn/move/delete vessels via MAS commands, and launch/stop a saved scenario, against a running instance |
 | **Upload** | `POST /upload` | File upload (e.g. STL meshes for new models) |
-| **Areas** | `POST /areas`, `GET /areas`, `GET /areas/:id`, `GET /areas/lookup?lat=&lon=` | Save/list labelled GPS polygons with an optional occupancy (0–100); classify a coordinate as inside stored areas, or else sea/land from OpenStreetMap coastlines - see [Areas & Occupancy Map](#areas--occupancy-map) |
+| **Areas** | `POST /areas`, `GET /areas`, `GET /areas/:id`, `PATCH /areas/:id`, `DELETE /areas/:id`, `GET /areas/lookup?lat=&lon=` | Save/list/rename/delete labelled GPS polygons, per instance, with an optional occupancy (0–100); classify a coordinate as inside stored areas, or else sea/land from OpenStreetMap coastlines - see [Areas & Occupancy Map](#areas--occupancy-map) |
 
 Model files are also served statically at `/models/...`.
 
@@ -80,11 +80,13 @@ Model files are also served statically at `/models/...`.
 
 ## Areas & Occupancy Map
 
-Areas of interest are GPS polygons under a label, stored in SQLite. Each area may carry an **occupancy**, an integer from 0 (free) to 100 (fully occupied) on the same scale as the map cells, or none (unknown). Request and response schemas are in [`/docs`](#api-overview).
+Areas of interest are GPS polygons under a label, stored in SQLite. Each area belongs to one simulation **instance** (the name `GET /instances` lists, which is the Gazebo world name), so simulations running side by side have their own areas; `?instance=` narrows `GET /areas` and `GET /areas/lookup` to one. Two simulations of the same world share a name, and so their areas. Areas saved before areas had an instance have `instance: null`: they are listed, but no instance uses them. Each area may carry an **occupancy**, an integer from 0 (free) to 100 (fully occupied) on the same scale as the map cells, or none (unknown). Request and response schemas are in [`/docs`](#api-overview).
 
 `GET /areas/lookup` returns every stored area containing the coordinate. Outside all areas it asks the public [Overpass API](https://overpass-api.de/) for OpenStreetMap coastlines and answers `sea` or `land` (inland lakes and rivers count as land). That takes seconds and fails with `502` when Overpass is busy.
 
-### ROS 2 service: `/lotusim/occupancy_map`
+### ROS 2 service: `/<instance>/occupancy_map`
+
+One service per instance, available once the backend has found the simulation (it checks every 5 seconds). It applies only that instance's areas.
 
 Type `lotusim_msgs/srv/GetMap` (defined in LOTUSim's `lotusim_msgs`):
 
@@ -98,7 +100,7 @@ nav_msgs/OccupancyGrid map
 ```
 
 ```shell
-ros2 service call /lotusim/occupancy_map lotusim_msgs/srv/GetMap \
+ros2 service call /<instance>/occupancy_map lotusim_msgs/srv/GetMap \
   "{center: {latitude: 43.1, longitude: 5.9}, resolution: 50.0, width: 400, height: 400}"
 ```
 
@@ -108,13 +110,13 @@ The returned grid:
 |---|---|
 | `0` | Sea |
 | `100` | Land, or a cell a coastline passes through |
-| `0`–`100` (the area's occupancy) | Cell centre inside a stored area with an occupancy - replaces the land/sea value; overlapping areas keep the highest |
-| `-1` | Cell centre inside stored areas that all have no occupancy (unknown) |
+| `0`–`100` (the area's occupancy) | Cell centre inside one of the instance's areas with an occupancy - replaces the land/sea value; overlapping areas keep the highest |
+| `-1` | Cell centre inside areas of the instance that all have no occupancy (unknown) |
 
 - **Frame:** `header.frame_id` is the node parameter `occupancy_map.frame_id` (default `map`). The requested `center` is `(0, 0)`, x east, y north, so `info.origin` (the south-west corner) is at `(-width·resolution/2, -height·resolution/2)`.
 - **Limits:** at most 4,000,000 cells; grids crossing ±180° longitude or a pole are refused.
 - **Errors:** the response has no error field, so a failure returns an empty `0 × 0` map; the reason is in the backend log.
-- **Caching:** an identical request reuses the last land/sea grid (no new Overpass query). Stored areas are applied fresh on every call.
+- **Caching:** an identical request reuses the last land/sea grid (no new Overpass query). The instance's areas are applied fresh on every call.
 
 ### Configuration
 

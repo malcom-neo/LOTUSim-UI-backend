@@ -15,17 +15,20 @@
  *
  * SQLite storage for labelled areas of interest: one or more GPS polygons under a label,
  * with an optional occupancy, 0 to 100, that the occupancy map applies inside the area
- * (no occupancy: the area's cells are unknown, -1).
+ * (no occupancy: the area's cells are unknown, -1). Each area belongs to one simulation
+ * instance, so simulations running side by side have their own areas.
  *
  * Features:
  * - `saveArea`: stores an area and its polygons.
  * - `findAreasContaining`: the areas containing a coordinate.
  * - `listAreas`, `getArea`, `listAreasWithPolygons`: read stored areas.
+ * - `renameArea`, `deleteArea`: change an area's label, or remove it.
  * - `applyAreaOccupancy`: sets occupancy grid cells inside areas to their occupancy.
  *
  * Schema:
- * - areas         (id, label, occupancy, created_at); labels need not be unique;
- *                 occupancy is an integer 0..100, or NULL when not given.
+ * - areas         (id, instance, label, occupancy, created_at); labels need not be
+ *                 unique; occupancy is an integer 0..100, or NULL when not given;
+ *                 instance is NULL only for areas saved before the column existed.
  * - area_polygons (id, area_id -> areas.id, coordinates as JSON, bounding box);
  *                 one row per polygon, so one area can have several.
  *
@@ -46,6 +49,9 @@ import { GpsCoordinate, gridProjection, LandSeaGrid, OCCUPANCY_UNKNOWN } from ".
 
 export interface AreaMatch {
   areaId: number;
+  /** Simulation instance (Gazebo world) the area belongs to; null for areas saved before
+   * areas had one, which no instance uses. */
+  instance: string | null;
   label: string;
   /** 0 (free) to 100 (fully occupied), or null when not given (unknown on the map). */
   occupancy: number | null;
@@ -75,6 +81,7 @@ const getDb = (): Database.Database => {
   db.exec(`
     CREATE TABLE IF NOT EXISTS areas (
       id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      instance   TEXT,
       label      TEXT NOT NULL,
       occupancy  INTEGER CHECK (occupancy IS NULL OR occupancy BETWEEN 0 AND 100),
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -92,12 +99,15 @@ const getDb = (): Database.Database => {
       ON area_polygons (min_lat, max_lat, min_lon, max_lon);
   `);
 
-  // Files created before the occupancy column: CREATE TABLE IF NOT EXISTS skips them.
+  // Files created before these columns: CREATE TABLE IF NOT EXISTS skips them.
   const columns = db.prepare("PRAGMA table_info(areas)").all() as { name: string }[];
   if (!columns.some((c) => c.name === "occupancy"))
     db.exec(
       "ALTER TABLE areas ADD COLUMN occupancy INTEGER CHECK (occupancy IS NULL OR occupancy BETWEEN 0 AND 100)",
     );
+  if (!columns.some((c) => c.name === "instance"))
+    db.exec("ALTER TABLE areas ADD COLUMN instance TEXT");
+  db.exec("CREATE INDEX IF NOT EXISTS areas_instance ON areas (instance)");
 
   return db;
 };
@@ -135,21 +145,25 @@ const boundingBox = (polygon: GpsCoordinate[]) => ({
 
 // ─── Areas ───────────────────────────────────────────────────
 
-/** Stores the area and its polygons; returns the new area's id. */
+/** Stores the area and its polygons for the instance; returns the new area's id. */
 export const saveArea = (
+  instance: string,
   label: string,
   polygons: GpsCoordinate[][],
   occupancy: number | null = null,
 ): number => {
   const database = getDb();
-  const insertArea = database.prepare("INSERT INTO areas (label, occupancy) VALUES (?, ?)");
+  const insertArea = database.prepare(
+    "INSERT INTO areas (instance, label, occupancy) VALUES (?, ?, ?)",
+  );
   const insertPolygon = database.prepare(`
     INSERT INTO area_polygons (area_id, coordinates, min_lat, max_lat, min_lon, max_lon)
     VALUES (?, ?, ?, ?, ?, ?)
   `);
 
   return database.transaction(() => {
-    const areaId = Number(insertArea.run(label.trim(), occupancy).lastInsertRowid);
+    const { lastInsertRowid } = insertArea.run(instance.trim(), label.trim(), occupancy);
+    const areaId = Number(lastInsertRowid);
     for (const polygon of polygons) {
       const ring = openRing(polygon).map(({ lat, lon }) => ({ lat, lon }));
       const { minLat, maxLat, minLon, maxLon } = boundingBox(ring);
@@ -159,18 +173,29 @@ export const saveArea = (
   })();
 };
 
-/** Areas containing the point, most recently created first. */
-export const findAreasContaining = (point: GpsCoordinate): AreaMatch[] => {
+/** Changes the area's label. Returns false if there is no area with that id. */
+export const renameArea = (areaId: number, label: string): boolean =>
+  getDb().prepare("UPDATE areas SET label = ? WHERE id = ?").run(label.trim(), areaId).changes > 0;
+
+/** Deletes the area and its polygons. Returns false if there is no area with that id. */
+export const deleteArea = (areaId: number): boolean =>
+  getDb().prepare("DELETE FROM areas WHERE id = ?").run(areaId).changes > 0;
+
+/** Areas containing the point, of one instance or of all, most recently created first. */
+export const findAreasContaining = (point: GpsCoordinate, instance?: string): AreaMatch[] => {
   const rows = getDb()
     .prepare(
-      `SELECT a.id AS areaId, a.label AS label, a.occupancy AS occupancy,
-              p.coordinates AS coordinates
+      `SELECT a.id AS areaId, a.instance AS instance, a.label AS label,
+              a.occupancy AS occupancy, p.coordinates AS coordinates
          FROM area_polygons p JOIN areas a ON a.id = p.area_id
         WHERE ? BETWEEN p.min_lat AND p.max_lat
           AND ? BETWEEN p.min_lon AND p.max_lon
+          ${instance === undefined ? "" : "AND a.instance = ?"}
         ORDER BY a.id DESC`,
     )
-    .all(point.lat, point.lon) as (AreaMatch & { coordinates: string })[];
+    .all(point.lat, point.lon, ...(instance === undefined ? [] : [instance])) as (AreaMatch & {
+    coordinates: string;
+  })[];
 
   const matches = new Map<number, AreaMatch>();
   for (const { coordinates, ...area } of rows) {
@@ -182,28 +207,28 @@ export const findAreasContaining = (point: GpsCoordinate): AreaMatch[] => {
 };
 
 const AREA_SUMMARY_SELECT = `
-  SELECT a.id AS areaId, a.label AS label, a.occupancy AS occupancy,
-         a.created_at AS createdAt, COUNT(p.id) AS polygonCount
+  SELECT a.id AS areaId, a.instance AS instance, a.label AS label,
+         a.occupancy AS occupancy, a.created_at AS createdAt, COUNT(p.id) AS polygonCount
     FROM areas a LEFT JOIN area_polygons p ON p.area_id = a.id`;
 
-/** Every area without its polygons, most recently created first. */
-export const listAreas = (): AreaSummary[] =>
-  getDb()
-    .prepare(`${AREA_SUMMARY_SELECT} GROUP BY a.id ORDER BY a.id DESC`)
-    .all() as AreaSummary[];
+/** Areas without their polygons, of one instance or of all, most recently created first. */
+export const listAreas = (instance?: string): AreaSummary[] => {
+  const where = instance === undefined ? "" : "WHERE a.instance = ?";
+  return getDb()
+    .prepare(`${AREA_SUMMARY_SELECT} ${where} GROUP BY a.id ORDER BY a.id DESC`)
+    .all(...(instance === undefined ? [] : [instance])) as AreaSummary[];
+};
 
-/** Polygons per area, in insertion order, for the given areas (all areas when omitted). */
-const polygonsByArea = (areaId?: number): Map<number, GpsCoordinate[][]> => {
-  const rows = (
-    areaId === undefined
-      ? getDb().prepare("SELECT area_id AS areaId, coordinates FROM area_polygons ORDER BY id")
-          .all()
-      : getDb()
-          .prepare(
-            "SELECT area_id AS areaId, coordinates FROM area_polygons WHERE area_id = ? ORDER BY id",
-          )
-          .all(areaId)
-  ) as { areaId: number; coordinates: string }[];
+/** Polygons per area, in insertion order, for the areas the WHERE clause selects. */
+const polygonsByArea = (where = "", ...params: unknown[]): Map<number, GpsCoordinate[][]> => {
+  const rows = getDb()
+    .prepare(
+      `SELECT a.id AS areaId, p.coordinates AS coordinates
+         FROM area_polygons p JOIN areas a ON a.id = p.area_id
+        ${where}
+        ORDER BY p.id`,
+    )
+    .all(...params) as { areaId: number; coordinates: string }[];
 
   const polygons = new Map<number, GpsCoordinate[][]>();
   for (const row of rows) {
@@ -220,25 +245,29 @@ export const getArea = (areaId: number): AreaWithPolygons | null => {
     .prepare(`${AREA_SUMMARY_SELECT} WHERE a.id = ? GROUP BY a.id`)
     .get(areaId) as AreaSummary | undefined;
   if (!area) return null;
-  return { ...area, polygons: polygonsByArea(areaId).get(areaId) ?? [] };
+  return { ...area, polygons: polygonsByArea("WHERE a.id = ?", areaId).get(areaId) ?? [] };
 };
 
-/** Every area with its polygons, most recently created first. */
-export const listAreasWithPolygons = (): AreaWithPolygons[] => {
-  const polygons = polygonsByArea();
-  return listAreas().map((area) => ({ ...area, polygons: polygons.get(area.areaId) ?? [] }));
+/** Areas with their polygons, of one instance or of all, most recently created first. */
+export const listAreasWithPolygons = (instance?: string): AreaWithPolygons[] => {
+  const polygons =
+    instance === undefined ? polygonsByArea() : polygonsByArea("WHERE a.instance = ?", instance);
+  return listAreas(instance).map((area) => ({
+    ...area,
+    polygons: polygons.get(area.areaId) ?? [],
+  }));
 };
 
 // ─── Occupancy map ───────────────────────────────────────────
 
 /**
- * Returns a copy of the grid's data with stored areas applied: each cell whose centre
+ * Returns a copy of the grid's data with the instance's areas applied: each cell whose centre
  * lies inside an area is set to the area's occupancy, replacing the land/sea value, so
  * an area at 0 makes even land free and one at 100 blocks even sea. An area without an
  * occupancy sets its cells to unknown (-1). Where areas overlap, the highest value
  * wins, so any area with an occupancy beats one without.
  */
-export const applyAreaOccupancy = (grid: LandSeaGrid): Int8Array => {
+export const applyAreaOccupancy = (grid: LandSeaGrid, instance: string): Int8Array => {
   const data = grid.data.slice();
   const { south, west, north, east } = grid.bounds;
 
@@ -246,10 +275,11 @@ export const applyAreaOccupancy = (grid: LandSeaGrid): Int8Array => {
     .prepare(
       `SELECT a.occupancy AS occupancy, p.coordinates AS coordinates
          FROM area_polygons p JOIN areas a ON a.id = p.area_id
-        WHERE p.max_lat >= ? AND p.min_lat <= ?
+        WHERE a.instance = ?
+          AND p.max_lat >= ? AND p.min_lat <= ?
           AND p.max_lon >= ? AND p.min_lon <= ?`,
     )
-    .all(south, north, west, east) as { occupancy: number | null; coordinates: string }[];
+    .all(instance, south, north, west, east) as { occupancy: number | null; coordinates: string }[];
   if (rows.length === 0) return data;
 
   const { toGridX, toGridY, cellCentre } = gridProjection(grid.bounds, grid.resolutionM);
