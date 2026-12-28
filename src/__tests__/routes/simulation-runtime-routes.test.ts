@@ -23,6 +23,7 @@ jest.mock("../../interfaces/ros", () => ({
 
 jest.mock("../../utils", () => ({
   errorMessage: (err: unknown) => (err instanceof Error ? err.message : "Internal server error"),
+  isPlainFileName: jest.requireActual("../../utils").isPlainFileName,
 }));
 
 import simulationRouter from "../../routes/simulation-runtime-routes";
@@ -141,6 +142,14 @@ describe("POST /instance/:instance/start-scenario", () => {
     const res = await request(app).post("/instance/sim1/start-scenario").send({});
     expect(res.status).toBe(400);
     expect(res.body.success).toBe(false);
+  });
+
+  it("returns 400 when scenario_name is a path", async () => {
+    const res = await request(app)
+      .post("/instance/sim1/start-scenario")
+      .send({ scenario_name: "../secret.yaml" });
+    expect(res.status).toBe(400);
+    expect(mockLaunchScenario).not.toHaveBeenCalled();
   });
 
   it("returns 200 when launch is accepted", async () => {

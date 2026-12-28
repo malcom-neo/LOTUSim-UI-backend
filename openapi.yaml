@@ -6,9 +6,7 @@ info:
     REST API of the LOTUSim UI backend. Served as interactive documentation at `GET /docs`
     (raw spec at `GET /openapi.json`).
 
-    This spec currently covers the **Areas** endpoints; the other groups are listed in the
-    README. It is written by hand: update it together with `src/routes/`. The tests
-    check it: `src/__tests__/openapi/route-coverage.test.ts` fails on a route missing
+    This spec is written by hand: update it together with `src/routes/`. The tests check it: `src/__tests__/openapi/route-coverage.test.ts` fails on a route missing
     from it, and route tests check responses against it with `toSatisfyApiSpec()`.
 
     The ROS 2 occupancy map service (`/lotusim/occupancy_map`) is not HTTP, so it is
@@ -25,6 +23,20 @@ servers:
     description: This backend
 
 tags:
+  - name: Health
+    description: Liveness check.
+  - name: Models
+    description: |
+      Vessel models: one folder each, holding a Gazebo SDF, an optional xdyn physics file,
+      an STL mesh and a preview image. Files are also served at `/models/<model>/<file>`.
+  - name: Scenarios
+    description: Saved scenarios, one YAML file each. Start one with the Simulation runtime endpoints.
+  - name: Instances
+    description: LOTUSim simulations. Only listing them is implemented so far.
+  - name: Simulation runtime
+    description: |
+      Control a running simulation over ROS 2: vessels, and starting or stopping a saved
+      scenario. These need LOTUSim to be running.
   - name: Areas
     description: |
       Labelled areas of interest: GPS polygons stored in SQLite, each area with an
@@ -32,6 +44,639 @@ tags:
       area are classified as sea or land from OpenStreetMap coastlines (Overpass API).
 
 paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness check
+      description: |
+        Unlike the other endpoints, the response has no `success` field.
+      operationId: getHealth
+      responses:
+        "200":
+          description: The server is running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+
+  /models:
+    get:
+      tags: [Models]
+      summary: List models
+      description: |
+        The name of every folder in the models directory. `/models` is also the static file
+        root, so the server first answers `301` to `/models/`; browsers and most HTTP clients
+        follow it.
+      operationId: listModels
+      responses:
+        "200":
+          description: The models
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListModelsResponse"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /model:
+    post:
+      tags: [Models]
+      summary: Create a model
+      description: |
+        Writes `model.sdf`, plus `xdyn.yml` when `xdyn` is given, in a folder named after the
+        model. An existing model of the same name has those files overwritten. Send the STL
+        mesh and preview image afterwards with `POST /upload`.
+
+        Only `modelName` and `xdyn.name` are checked up front; any other missing or malformed
+        field (such as a matrix that is not 6x6) is reported as a 500.
+      operationId: createModel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateModelRequest"
+            examples:
+              withImu:
+                summary: Model with an IMU, no physics file
+                value:
+                  modelName: my_vessel
+                  sensors:
+                    - name: main
+                      type: imu
+                      updateRate: 50
+                      coordSystem: ENU
+                      pose:
+                        position: { x: 0, y: 0, z: 0 }
+                        orientation: { x: 0, y: 0, z: 0, w: 1 }
+                      linearNoise: &noNoise
+                        mean: { x: 0, y: 0, z: 0 }
+                        stddev: { x: 0, y: 0, z: 0 }
+                        biasMean: { x: 0, y: 0, z: 0 }
+                        biasStddev: { x: 0, y: 0, z: 0 }
+                      angularNoise: *noNoise
+              minimal:
+                summary: Name only
+                value:
+                  modelName: my_vessel
+      responses:
+        "201":
+          description: Model created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+    delete:
+      tags: [Models]
+      summary: Delete a model (name in the query)
+      description: |
+        Same as `DELETE /model/{name}`, kept for earlier frontends.
+      operationId: deleteModelByQuery
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { type: string }
+          example: my_vessel
+      responses:
+        "200":
+          description: Model deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: No model with this name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /model/{name}:
+    get:
+      tags: [Models]
+      summary: List a model's files
+      operationId: getModel
+      parameters:
+        - $ref: "#/components/parameters/ModelName"
+      responses:
+        "200":
+          description: The model
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetModelResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: No model with this name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+    delete:
+      tags: [Models]
+      summary: Delete a model
+      description: |
+        Deletes the model's folder and everything in it. This cannot be undone.
+      operationId: deleteModel
+      parameters:
+        - $ref: "#/components/parameters/ModelName"
+      responses:
+        "200":
+          description: Model deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: No model with this name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /upload:
+    post:
+      tags: [Models]
+      summary: Upload a model's files
+      description: |
+        Saves files in the model's folder, creating it if needed. Each file is renamed:
+
+        - the `stlFile` field becomes `<modelName>.stl`;
+        - a .jpg, .jpeg, .png or .webp file in any other field becomes `preview` (no extension);
+        - anything else becomes `<field name><original extension>`.
+      operationId: uploadModelFiles
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/UploadRequest"
+      responses:
+        "200":
+          description: Files saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /scenarios:
+    get:
+      tags: [Scenarios]
+      summary: List scenarios
+      description: |
+        File names of every `.yaml` and `.yml` scenario.
+      operationId: listScenarios
+      responses:
+        "200":
+          description: The scenarios
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListScenariosResponse"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /scenario:
+    post:
+      tags: [Scenarios]
+      summary: Create a scenario
+      description: |
+        Saves the scenario as `<name>.yaml`, replacing any scenario already saved under that name.
+      operationId: createScenario
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScenarioRequest"
+            examples:
+              circle:
+                summary: One vessel following a circle
+                value: &scenarioExample
+                  name: my_scenario
+                  description: One LRAUV circling
+                  version: "0.1"
+                  author: NGFE
+                  tags: [demo]
+                  timeOfDay: "14:00"
+                  date: "2024-01-15"
+                  referencePosition: { latitude: 48.8566, longitude: 2.3522, altitude: 0 }
+                  agents:
+                    lrauv1:
+                      model: lrauv
+                      position: { latitude: 48.8566, longitude: 2.3522, altitude: -30 }
+                      heading: 30
+                      waypointInterface:
+                        enabled: true
+                        loop: true
+                        mode: circle
+                        circle: { radius: 9 }
+      responses:
+        "201":
+          description: Scenario created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SaveScenarioResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /scenario/{file_name}:
+    get:
+      tags: [Scenarios]
+      summary: Get a scenario
+      operationId: getScenario
+      parameters:
+        - $ref: "#/components/parameters/ScenarioFileName"
+      responses:
+        "200":
+          description: The scenario
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetScenarioResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: No scenario with this name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+    put:
+      tags: [Scenarios]
+      summary: Update a scenario
+      description: |
+        Replaces the whole file, so send the complete scenario. The file is created if it does
+        not exist. It keeps the name in the URL, even if `name` in the body is different.
+      operationId: updateScenario
+      parameters:
+        - $ref: "#/components/parameters/ScenarioFileName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScenarioRequest"
+            examples:
+              circle:
+                summary: One vessel following a circle
+                value: *scenarioExample
+      responses:
+        "200":
+          description: Scenario updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SaveScenarioResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+    delete:
+      tags: [Scenarios]
+      summary: Delete a scenario
+      operationId: deleteScenario
+      parameters:
+        - $ref: "#/components/parameters/ScenarioFileName"
+      responses:
+        "200":
+          description: Scenario deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: No scenario with this name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /instances:
+    get:
+      tags: [Instances]
+      summary: List running simulations
+      description: |
+        Names of the LOTUSim simulations found on the ROS 2 network. New ones are detected
+        every 5 seconds. Use a name from here as `instance` in the Simulation runtime endpoints.
+      operationId: listInstances
+      responses:
+        "200":
+          description: The instances
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListInstancesResponse"
+
+  /instance:
+    post:
+      tags: [Instances]
+      summary: Create an instance (not implemented)
+      description: |
+        **Placeholder:** checks `name` and reports success, but creates nothing.
+      operationId: createInstance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInstanceRequest"
+      responses:
+        "200":
+          description: Always, when `name` is given
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /instance/{name}:
+    get:
+      tags: [Instances]
+      summary: Get an instance (not implemented)
+      description: |
+        **Placeholder:** returns `domain: 0` for any name, even one that does not exist.
+      operationId: getInstance
+      parameters:
+        - $ref: "#/components/parameters/InstanceName"
+      responses:
+        "200":
+          description: Always
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetInstanceResponse"
+
+    delete:
+      tags: [Instances]
+      summary: Delete an instance (not implemented)
+      description: |
+        **Placeholder:** reports success, but stops and deletes nothing.
+      operationId: deleteInstance
+      parameters:
+        - $ref: "#/components/parameters/InstanceName"
+      responses:
+        "200":
+          description: Always
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+
+  /instance/{instance}/vessels:
+    get:
+      tags: [Simulation runtime]
+      summary: List vessels and their positions
+      description: |
+        Latest positions received from the simulation.
+      operationId: listVessels
+      parameters:
+        - $ref: "#/components/parameters/Instance"
+      responses:
+        "200":
+          description: The vessels
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListVesselsResponse"
+        "404":
+          description: No instance with this name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    post:
+      tags: [Simulation runtime]
+      summary: Send several vessel commands
+      description: |
+        Same as `POST /instance/{instance}/vessel`, for a batch.
+      operationId: sendVesselCommands
+      parameters:
+        - $ref: "#/components/parameters/Instance"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VesselCommandArray"
+      responses:
+        "200":
+          description: Every command succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "400":
+          $ref: "#/components/responses/CommandRejected"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+    delete:
+      tags: [Simulation runtime]
+      summary: Remove all vessels
+      description: |
+        Asks the simulation to stop its running scenario. The answer is not waited for, so this
+        returns 200 even if the request fails or the instance does not exist.
+      operationId: clearVessels
+      parameters:
+        - $ref: "#/components/parameters/Instance"
+      responses:
+        "200":
+          description: Request sent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /instance/{instance}/vessel:
+    get:
+      tags: [Simulation runtime]
+      summary: Get one vessel's position
+      operationId: getVessel
+      parameters:
+        - $ref: "#/components/parameters/Instance"
+        - name: name
+          in: query
+          required: true
+          description: Vessel name.
+          schema: { type: string }
+          example: lrauv1
+      responses:
+        "200":
+          description: The vessel
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetVesselResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: No such vessel, or no such instance
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+    post:
+      tags: [Simulation runtime]
+      summary: Create, move or delete a vessel
+      description: |
+        Sends one MAS command and answers once the simulation has carried it out. It waits
+        without a time limit if the simulation's action server does not respond.
+      operationId: sendVesselCommand
+      parameters:
+        - $ref: "#/components/parameters/Instance"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VesselCommand"
+            examples:
+              create:
+                summary: Create a vessel from a saved model
+                value:
+                  cmdType: 0
+                  modelName: lrauv
+                  vesselName: lrauv1
+                  geoPoint: { latitude: 48.8566, longitude: 2.3522, altitude: -30 }
+                  heading: 30
+              move:
+                summary: Move a vessel
+                value:
+                  cmdType: 2
+                  vesselName: lrauv1
+                  geoPoint: { latitude: 48.8570, longitude: 2.3530, altitude: -30 }
+                  heading: 90
+              delete:
+                summary: Delete a vessel
+                value:
+                  cmdType: 1
+                  vesselName: lrauv1
+      responses:
+        "200":
+          description: The command succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "400":
+          $ref: "#/components/responses/CommandRejected"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /instance/{instance}/start-scenario:
+    post:
+      tags: [Simulation runtime]
+      summary: Start a saved scenario
+      operationId: startScenario
+      parameters:
+        - $ref: "#/components/parameters/Instance"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartScenarioRequest"
+      responses:
+        "200":
+          description: Scenario started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StartScenarioResponse"
+        "400":
+          description: "`scenario_name` is missing, the instance does not exist, or the simulation refused"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /instance/{instance}/stop-scenario:
+    post:
+      tags: [Simulation runtime]
+      summary: Stop the running scenario
+      description: |
+        No request body.
+      operationId: stopScenario
+      parameters:
+        - $ref: "#/components/parameters/Instance"
+      responses:
+        "200":
+          description: Scenario stopped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Success"
+        "400":
+          description: The instance does not exist, or the simulation refused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /instance/{instance}/running-scenario:
+    get:
+      tags: [Simulation runtime]
+      summary: Get the running scenario
+      description: |
+        Only knows about scenarios started through this backend since it last started.
+      operationId: getRunningScenario
+      parameters:
+        - $ref: "#/components/parameters/Instance"
+      responses:
+        "200":
+          description: The running scenario, or none
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunningScenarioResponse"
+        "404":
+          description: No instance with this name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /areas:
     post:
       tags: [Areas]
@@ -175,7 +820,44 @@ paths:
                 $ref: "#/components/schemas/Error"
 
 components:
+  parameters:
+    ModelName:
+      name: name
+      in: path
+      required: true
+      description: Model (folder) name.
+      schema: { type: string }
+      example: my_vessel
+    ScenarioFileName:
+      name: file_name
+      in: path
+      required: true
+      description: Scenario file name; `.yaml` is added when there is no extension.
+      schema: { type: string }
+      example: my_scenario
+    InstanceName:
+      name: name
+      in: path
+      required: true
+      description: Instance name.
+      schema: { type: string }
+      example: lotusim
+    Instance:
+      name: instance
+      in: path
+      required: true
+      description: Instance name, from `GET /instances`.
+      schema: { type: string }
+      example: lotusim
+
   responses:
+    CommandRejected:
+      description: The simulation refused or failed the command, or the instance does not exist
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
     BadRequest:
       description: Invalid request; `message` says which field
       content:
@@ -190,6 +872,659 @@ components:
             $ref: "#/components/schemas/Error"
 
   schemas:
+    Success:
+      type: object
+      required: [success, message]
+      properties:
+        success: { type: boolean, enum: [true] }
+        message: { type: string }
+
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok] }
+
+    Vector3:
+      type: object
+      required: [x, y, z]
+      properties:
+        x: { type: number }
+        y: { type: number }
+        z: { type: number }
+
+    Quaternion:
+      type: object
+      required: [x, y, z, w]
+      properties:
+        x: { type: number }
+        y: { type: number }
+        z: { type: number }
+        w: { type: number }
+
+    Pose:
+      type: object
+      required: [position, orientation]
+      properties:
+        position:
+          $ref: "#/components/schemas/Vector3"
+        orientation:
+          $ref: "#/components/schemas/Quaternion"
+
+    GeoPoint:
+      type: object
+      required: [latitude, longitude, altitude]
+      properties:
+        latitude: { type: number, description: Degrees (WGS84) }
+        longitude: { type: number, description: Degrees (WGS84) }
+        altitude: { type: number, description: Metres; negative is below the surface }
+
+    ListModelsResponse:
+      type: object
+      required: [success, count, models]
+      properties:
+        success: { type: boolean, enum: [true] }
+        count: { type: integer }
+        models:
+          type: array
+          items: { type: string }
+          example: [lrauv, my_vessel]
+
+    GetModelResponse:
+      type: object
+      required: [success, model, files]
+      properties:
+        success: { type: boolean, enum: [true] }
+        model: { type: string, example: my_vessel }
+        files:
+          type: array
+          description: File names; download one from `/models/<model>/<file>`.
+          items: { type: string }
+          example: [model.sdf, xdyn.yml, my_vessel.stl, preview]
+
+    CreateModelRequest:
+      type: object
+      required: [modelName]
+      properties:
+        modelName:
+          type: string
+          minLength: 1
+          description: Also the folder name, so it cannot contain a path.
+        sensors:
+          type: array
+          items:
+            $ref: "#/components/schemas/Sensor"
+        xdyn:
+          $ref: "#/components/schemas/XdynModel"
+
+    Noise:
+      type: object
+      required: [mean, stddev, biasMean, biasStddev]
+      properties:
+        mean: { type: number }
+        stddev: { type: number }
+        biasMean: { type: number }
+        biasStddev: { type: number }
+
+    NoiseVector3:
+      type: object
+      required: [mean, stddev, biasMean, biasStddev]
+      properties:
+        mean:
+          $ref: "#/components/schemas/Vector3"
+        stddev:
+          $ref: "#/components/schemas/Vector3"
+        biasMean:
+          $ref: "#/components/schemas/Vector3"
+        biasStddev:
+          $ref: "#/components/schemas/Vector3"
+
+    Sensor:
+      type: object
+      description: The fields needed depend on `type`; each one says which type uses it.
+      required: [name, type, pose, updateRate]
+      properties:
+        name: { type: string }
+        type:
+          type: string
+          enum: [imu, sonar, radar, ais]
+          description: "`radar` is accepted but not yet written to the SDF."
+        pose:
+          $ref: "#/components/schemas/Pose"
+        updateRate: { type: number, description: Hz }
+        coordSystem: { type: string, enum: [ENU, NED, NWU], description: "imu: orientation frame" }
+        linearNoise:
+          description: "imu: linear acceleration noise"
+          allOf:
+            - $ref: "#/components/schemas/NoiseVector3"
+        angularNoise:
+          description: "imu: angular velocity noise"
+          allOf:
+            - $ref: "#/components/schemas/NoiseVector3"
+        horizontalSamples: { type: number, description: "sonar: rays per sweep" }
+        horizontalResolution: { type: number, description: "sonar: multiplier on the samples" }
+        horizontalMinAngle: { type: number, description: "sonar: radians" }
+        horizontalMaxAngle: { type: number, description: "sonar: radians" }
+        verticalSamples: { type: number, description: "sonar: rays per sweep" }
+        verticalResolution: { type: number, description: "sonar: multiplier on the samples" }
+        verticalMinAngle: { type: number, description: "sonar: radians" }
+        verticalMaxAngle: { type: number, description: "sonar: radians" }
+        rangeMin: { type: number, description: "sonar: metres" }
+        rangeMax: { type: number, description: "sonar: metres" }
+        rangeResolution: { type: number, description: "sonar: metres" }
+        rangeNoise:
+          description: "sonar: range noise"
+          allOf:
+            - $ref: "#/components/schemas/Noise"
+        range: { type: number, description: "radar" }
+        frequency: { type: number, description: "radar" }
+        noise:
+          description: "ais: only `mean` and `stddev` are used"
+          allOf:
+            - $ref: "#/components/schemas/Noise"
+
+    Matrix6x6:
+      description: 6 rows of 6 numbers, or the same as a JSON string.
+      oneOf:
+        - type: array
+          minItems: 6
+          maxItems: 6
+          items:
+            type: array
+            minItems: 6
+            maxItems: 6
+            items: { type: number }
+        - type: string
+
+    NumberList:
+      description: An array of numbers, or the same as a JSON string.
+      oneOf:
+        - type: array
+          items: { type: number }
+        - type: string
+
+    XdynModel:
+      type: object
+      description: Hydrodynamics, written to `xdyn.yml` for the xdyn physics engine.
+      required:
+        - name
+        - wave
+        - bodyFrameRelativeToMeshFrame
+        - hydroForcesCalcPoint
+        - centerOfInertia
+        - inertiaMatrixAtBuoyancy
+        - addedMass
+        - linearDamping
+        - quadraticDamping
+        - resistanceCurveSpeed
+        - resistanceCurveResistance
+        - propellers
+        - rudders
+        - propellerWithRudders
+      properties:
+        name:
+          type: string
+          description: Body name; the mesh is read from `<name>/<name>.stl`, so use `modelName`.
+        wave:
+          type: object
+          required: [angle]
+          properties:
+            angle: { type: number, description: Degrees the waves propagate to }
+        bodyFrameRelativeToMeshFrame:
+          $ref: "#/components/schemas/Vector3"
+        hydroForcesCalcPoint:
+          $ref: "#/components/schemas/Vector3"
+        centerOfInertia:
+          $ref: "#/components/schemas/Vector3"
+        inertiaMatrixAtBuoyancy:
+          $ref: "#/components/schemas/Matrix6x6"
+        addedMass:
+          $ref: "#/components/schemas/Matrix6x6"
+        linearDamping:
+          $ref: "#/components/schemas/Matrix6x6"
+        quadraticDamping:
+          $ref: "#/components/schemas/Matrix6x6"
+        resistanceCurveSpeed:
+          description: m/s. The curve is left out of the file if this or the resistances are empty.
+          allOf:
+            - $ref: "#/components/schemas/NumberList"
+        resistanceCurveResistance:
+          description: Newtons, one per speed.
+          allOf:
+            - $ref: "#/components/schemas/NumberList"
+        propellers:
+          type: array
+          items:
+            $ref: "#/components/schemas/Propeller"
+        rudders:
+          type: array
+          items:
+            $ref: "#/components/schemas/ControlSurface"
+        propellerWithRudders:
+          type: array
+          items:
+            $ref: "#/components/schemas/PropellerWithRudder"
+
+    PropellerProperties:
+      type: object
+      required:
+        - name
+        - wakeCoefficient
+        - relativeRotativeEfficiency
+        - thrustDeductionFactor
+        - rotation
+        - numberOfBlades
+        - bladeAreaRatio
+        - diameter
+      properties:
+        name: { type: string }
+        wakeCoefficient: { type: number }
+        relativeRotativeEfficiency: { type: number }
+        thrustDeductionFactor: { type: number }
+        rotation: { type: string, enum: [clockwise, counterclockwise] }
+        numberOfBlades: { type: integer }
+        bladeAreaRatio: { type: number }
+        diameter: { type: number, description: Metres }
+
+    Propeller:
+      allOf:
+        - $ref: "#/components/schemas/PropellerProperties"
+        - type: object
+          required: [pose]
+          properties:
+            pose:
+              $ref: "#/components/schemas/Pose"
+
+    PropellerWithRudder:
+      allOf:
+        - $ref: "#/components/schemas/PropellerProperties"
+        - type: object
+          description: Only the position of each pose is used.
+          required:
+            - propellerPose
+            - rudderPose
+            - rudderArea
+            - rudderHeight
+            - effectiveAspectRatioFactor
+            - liftTuningCoefficient
+            - dragTuningCoefficient
+          properties:
+            propellerPose:
+              $ref: "#/components/schemas/Pose"
+            rudderPose:
+              $ref: "#/components/schemas/Pose"
+            rudderArea: { type: number, description: Square metres }
+            rudderHeight: { type: number, description: Metres }
+            effectiveAspectRatioFactor: { type: number }
+            liftTuningCoefficient: { type: number }
+            dragTuningCoefficient: { type: number }
+
+    ControlSurface:
+      type: object
+      required:
+        - name
+        - pose
+        - referenceArea
+        - angleOfAttack
+        - liftCoefficient
+        - dragCoefficient
+        - takeWavesOrbitalVelocityIntoAccount
+      properties:
+        name: { type: string }
+        pose:
+          $ref: "#/components/schemas/Pose"
+        referenceArea: { type: number, description: Square metres }
+        angleOfAttack:
+          type: array
+          description: Degrees
+          items: { type: number }
+        liftCoefficient:
+          type: array
+          description: One per angle of attack
+          items: { type: number }
+        dragCoefficient:
+          type: array
+          description: One per angle of attack
+          items: { type: number }
+        takeWavesOrbitalVelocityIntoAccount: { type: boolean }
+
+    UploadRequest:
+      type: object
+      required: [modelName]
+      description: At least one file is required, in any field.
+      properties:
+        modelName: { type: string }
+        stlFile: { type: string, format: binary, description: STL mesh }
+        image: { type: string, format: binary, description: Preview image }
+
+    UploadResponse:
+      type: object
+      required: [success, message, modelName, files]
+      properties:
+        success: { type: boolean, enum: [true] }
+        message: { type: string }
+        modelName: { type: string, example: my_vessel }
+        files:
+          type: object
+          description: Path on the server of each saved file, by form field name.
+          additionalProperties: { type: string }
+          example: { stlFile: /path/to/models/my_vessel/my_vessel.stl }
+
+    ListScenariosResponse:
+      type: object
+      required: [success, count, scenarios]
+      properties:
+        success: { type: boolean, enum: [true] }
+        count: { type: integer }
+        scenarios:
+          type: array
+          items: { type: string }
+          example: [demo.yaml]
+
+    ScenarioRequest:
+      type: object
+      required: [name, version, timeOfDay, date, referencePosition, agents]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        version: { type: string, example: "0.1" }
+        author: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+        timeOfDay: { type: string, description: "HH:MM", example: "14:00" }
+        date: { type: string, description: YYYY-MM-DD, example: "2024-01-15" }
+        referencePosition:
+          $ref: "#/components/schemas/GeoPoint"
+        environment:
+          description: Currently ignored; every scenario is saved with the default environment.
+          allOf:
+            - $ref: "#/components/schemas/Environment"
+        agents:
+          type: object
+          description: Vessels, by name.
+          additionalProperties:
+            $ref: "#/components/schemas/Agent"
+
+    Scenario:
+      type: object
+      description: A saved scenario. Optional fields that were not set are left out.
+      required: [name, version, referencePosition, environment, agents]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        version: { type: string }
+        author: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+        timeOfDay: { type: string, example: "14:00" }
+        date: { type: string, example: "2024-01-15" }
+        referencePosition:
+          $ref: "#/components/schemas/GeoPoint"
+        environment:
+          description: Currently always the defaults, whatever the file says.
+          allOf:
+            - $ref: "#/components/schemas/Environment"
+        agents:
+          type: object
+          description: Vessels, by name.
+          additionalProperties:
+            $ref: "#/components/schemas/Agent"
+
+    Agent:
+      type: object
+      required: [model, position]
+      properties:
+        model: { type: string, description: "A model name, from `GET /models`", example: lrauv }
+        position:
+          $ref: "#/components/schemas/GeoPoint"
+        heading: { type: number, description: "Degrees clockwise from north", example: 30 }
+        physicsInterface:
+          $ref: "#/components/schemas/PhysicsInterface"
+        renderInterface:
+          $ref: "#/components/schemas/RenderInterface"
+        waypointInterface:
+          $ref: "#/components/schemas/WaypointInterface"
+
+    Domain:
+      type: string
+      enum: [SURFACE, UNDERWATER, AERIAL]
+      description: Requests may use any letter case; responses are upper case.
+
+    PhysicsInterface:
+      type: object
+      required: [initDomain, domains]
+      properties:
+        initDomain:
+          $ref: "#/components/schemas/Domain"
+        domains:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [domain, interfaceType, interfaceParams]
+            properties:
+              domain:
+                $ref: "#/components/schemas/Domain"
+              interfaceType: { type: string, example: XDynWebsocket }
+              interfaceParams:
+                type: object
+                description: Depends on `interfaceType`.
+                additionalProperties: true
+                example:
+                  uri: ws://127.0.0.1:12345
+                  thrusters: [{ name: propeller }]
+
+    RenderInterface:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+        rendererType: { type: string, example: lrauv }
+        publishRender: { type: boolean, description: Saved but not returned }
+
+    WaypointInterface:
+      type: object
+      required: [enabled, loop, mode]
+      description: |
+        `mode` decides which other fields are required:
+
+        - `waypoints`: `waypoints` and the three limits
+        - `line`: `line`
+        - `circle`: `circle`
+
+        LOTUSim uses its own default for any limit that is not set, and treats a negative
+        limit as unlimited.
+      properties:
+        enabled: { type: boolean }
+        loop: { type: boolean }
+        mode: { type: string, enum: [waypoints, line, circle] }
+        linearAccelLimit: { type: number }
+        angularAccelLimit: { type: number }
+        angularVelLimit: { type: number }
+        waypoints:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [lat, lng]
+            properties:
+              lat: { type: number }
+              lng: { type: number }
+        line:
+          type: object
+          required: [direction, length]
+          properties:
+            direction: { type: number }
+            length: { type: number }
+        circle:
+          type: object
+          required: [radius]
+          properties:
+            radius: { type: number }
+
+    Environment:
+      type: object
+      properties:
+        atmosphere:
+          type: object
+          properties:
+            windSpeed: { type: number, example: 0 }
+            windDirection: { type: number, example: 0 }
+            temperature: { type: number, example: 15 }
+            pressure: { type: number, example: 1013.25 }
+            humidity: { type: number, example: 0.5 }
+        ocean:
+          type: object
+          properties:
+            seaState: { type: number, example: 0 }
+            waveHeight: { type: number, example: 0 }
+            waveDirection: { type: number, example: 0 }
+            wavePeriod: { type: number, example: 0 }
+            waveSpectrum: { type: string, enum: [PM, JONSWAP] }
+            currentSpeed: { type: number, example: 0 }
+            currentDirection: { type: number, example: 0 }
+            waterTemperature: { type: number, example: 20 }
+            salinity: { type: number, example: 35 }
+        visibility:
+          type: object
+          properties:
+            horizontal: { type: number, example: 10000 }
+            vertical: { type: number, example: 10000 }
+        weather:
+          type: string
+          enum: [CLEAR, CLOUDY, OVERCAST, LIGHT_RAIN, HEAVY_RAIN, STORM, SNOW, FOG]
+
+    GetScenarioResponse:
+      type: object
+      required: [success, file_name, file_path, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        file_name: { type: string, example: my_scenario.yaml }
+        file_path: { type: string, description: Path on the server }
+        data:
+          $ref: "#/components/schemas/Scenario"
+
+    SaveScenarioResponse:
+      type: object
+      required: [success, message, scenario_id, file_path, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        message: { type: string }
+        scenario_id:
+          type: string
+          description: With `.yaml` when created, without it when updated.
+          example: my_scenario.yaml
+        file_path: { type: string, description: Path on the server }
+        data:
+          $ref: "#/components/schemas/Scenario"
+
+    ListInstancesResponse:
+      type: object
+      required: [success, instances]
+      properties:
+        success: { type: boolean, enum: [true] }
+        instances:
+          type: array
+          items: { type: string }
+          example: [lotusim]
+
+    CreateInstanceRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, example: lotusim }
+
+    GetInstanceResponse:
+      type: object
+      required: [success, domain]
+      properties:
+        success: { type: boolean, enum: [true] }
+        domain: { type: integer, example: 0 }
+
+    VesselPosition:
+      type: object
+      required: [vesselName]
+      properties:
+        vesselName: { type: string, example: lrauv1 }
+        geoPoint:
+          $ref: "#/components/schemas/GeoPoint"
+        pose:
+          description: Position in the simulation's local frame, in metres.
+          allOf:
+            - $ref: "#/components/schemas/Pose"
+        heading: { type: number, description: "Degrees clockwise from north, 0 to 360" }
+
+    ListVesselsResponse:
+      type: object
+      required: [success, vessels]
+      properties:
+        success: { type: boolean, enum: [true] }
+        vessels:
+          type: array
+          items:
+            $ref: "#/components/schemas/VesselPosition"
+
+    GetVesselResponse:
+      type: object
+      required: [success, vessel]
+      properties:
+        success: { type: boolean, enum: [true] }
+        vessel:
+          $ref: "#/components/schemas/VesselPosition"
+
+    VesselCommand:
+      type: object
+      required: [cmdType]
+      properties:
+        cmdType:
+          type: integer
+          enum: [0, 1, 2]
+          description: "`0` create, `1` delete, `2` move"
+        vesselName: { type: string, description: Must not start with a number or special character }
+        modelName: { type: string, description: "Create: a model name, from `GET /models`" }
+        sdfString: { type: string, description: "Create: SDF definition, or LOTUSim parameters for the model" }
+        geoPoint:
+          description: "Create and move: where to put the vessel"
+          allOf:
+            - $ref: "#/components/schemas/GeoPoint"
+        heading: { type: number, description: "Degrees clockwise from north; applied with `geoPoint`" }
+
+    VesselCommandArray:
+      type: object
+      required: [cmd]
+      properties:
+        cmd:
+          type: array
+          items:
+            $ref: "#/components/schemas/VesselCommand"
+
+    StartScenarioRequest:
+      type: object
+      required: [scenario_name]
+      properties:
+        scenario_name: { type: string, description: "File name from `GET /scenarios`, with its extension; not a path", example: demo.yaml }
+
+    StartScenarioResponse:
+      type: object
+      required: [success, message]
+      properties:
+        success: { type: boolean, enum: [true] }
+        message: { type: string }
+        referencePosition:
+          description: Left out if the backend could not read the scenario file.
+          allOf:
+            - $ref: "#/components/schemas/GeoPoint"
+
+    RunningScenarioResponse:
+      type: object
+      required: [success, running, scenario_name]
+      properties:
+        success: { type: boolean, enum: [true] }
+        running: { type: boolean }
+        scenario_name: { type: string, nullable: true, description: "`null` when none is running", example: demo.yaml }
+
     Error:
       type: object
       required: [success, message]

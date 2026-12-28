@@ -9,6 +9,7 @@ const TEST_DIR = path.join(os.tmpdir(), "lotusim-test-scenarios");
 jest.mock("../../utils", () => ({
   scenariosPath: require("path").join(require("os").tmpdir(), "lotusim-test-scenarios"),
   errorMessage: (err: unknown) => (err instanceof Error ? err.message : "Internal server error"),
+  isPlainFileName: jest.requireActual("../../utils").isPlainFileName,
 }));
 
 jest.mock("../../interfaces/lotusim/scenario", () => ({
@@ -268,9 +269,9 @@ describe("PUT /scenario/:file_name", () => {
   });
 });
 
-// ─── DELETE /scenario/:name ───────────────────────────────────
+// ─── DELETE /scenario/:file_name ──────────────────────────────
 
-describe("DELETE /scenario/:name", () => {
+describe("DELETE /scenario/:file_name", () => {
   it("returns 404 for a nonexistent scenario", async () => {
     const res = await request(app).delete("/scenario/ghost");
     expect(res.status).toBe(404);
@@ -291,5 +292,39 @@ describe("DELETE /scenario/:name", () => {
     await fs.promises.writeFile(path.join(TEST_DIR, "named.yaml"), "name: named");
     const res = await request(app).delete("/scenario/named");
     expect(res.body.message).toContain("named.yaml");
+  });
+});
+
+// ─── Path safety ──────────────────────────────────────────────
+
+describe("path safety", () => {
+  const outside = path.join(os.tmpdir(), "lotusim-test-outside.yaml");
+
+  beforeEach(() => fs.promises.writeFile(outside, "keep"));
+  afterEach(() => fs.promises.rm(outside, { force: true }));
+
+  it("refuses to read outside the scenarios folder", async () => {
+    const res = await request(app).get("/scenario/..%2Flotusim-test-outside.yaml");
+    expect(res.status).toBe(400);
+  });
+
+  it("refuses to create outside the scenarios folder", async () => {
+    const res = await request(app)
+      .post("/scenario")
+      .send({ ...validBody, name: "../lotusim-test-outside" });
+    expect(res.status).toBe(400);
+    expect(fs.readFileSync(outside, "utf-8")).toBe("keep");
+  });
+
+  it("refuses to update outside the scenarios folder", async () => {
+    const res = await request(app).put("/scenario/..%2Flotusim-test-outside.yaml").send(validBody);
+    expect(res.status).toBe(400);
+    expect(fs.readFileSync(outside, "utf-8")).toBe("keep");
+  });
+
+  it("refuses to delete outside the scenarios folder", async () => {
+    const res = await request(app).delete("/scenario/..%2Flotusim-test-outside.yaml");
+    expect(res.status).toBe(400);
+    expect(fs.existsSync(outside)).toBe(true);
   });
 });

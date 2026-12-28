@@ -37,7 +37,12 @@ import upload from "../middleware/upload";
 import { Express } from "express";
 import path from "path";
 import fs from "fs";
-import { modelsPath } from "../utils";
+import { isPlainFileName, modelsPath } from "../utils";
+
+/** Multer has already saved the files when the route runs, so a refused request removes them. */
+const discardUploads = async (files: Express.Multer.File[] = []): Promise<void> => {
+  await Promise.all(files.map((file) => fs.promises.rm(file.path, { force: true })));
+};
 
 const router = Router();
 
@@ -46,7 +51,14 @@ router.post("/upload", upload.any(), async (req: Request, res: Response): Promis
   const files = req.files as Express.Multer.File[];
 
   if (!modelName || !files || files.length === 0) {
+    await discardUploads(files);
     res.status(400).json({ success: false, message: "Missing modelName or files" });
+    return;
+  }
+
+  if (!isPlainFileName(modelName) || !files.every((file) => isPlainFileName(file.fieldname))) {
+    await discardUploads(files);
+    res.status(400).json({ success: false, message: "Invalid modelName or field name" });
     return;
   }
 

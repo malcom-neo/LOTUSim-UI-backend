@@ -62,15 +62,15 @@ The devShell and the package default to Node 22, matching the frontend. Node 24 
 
 All endpoints return `{ success: boolean, ... }`. Full request/response typing is in `src/routes/`.
 
-**Interactive docs:** with the backend running, open `/docs` (e.g. `http://localhost:<port>/docs`) to browse the schema and try requests from the browser; the raw spec is at `/openapi.json`. The spec is [`openapi.yaml`](openapi.yaml), written by hand: it currently covers the Areas endpoints, so update it together with `src/routes/`.
+**Interactive docs:** with the backend running, open `/docs` (e.g. `http://localhost:<port>/docs`) to browse the schema and try requests from the browser; the raw spec is at `/openapi.json`. The spec is [`openapi.yaml`](openapi.yaml), written by hand, so update it together with `src/routes/`.
 
 | Group | Endpoints | Purpose |
 |---|---|---|
 | **Health** | `GET /health` | Liveness check |
 | **Models** | `GET /models`, `GET /model/:name`, `POST /model`, `DELETE /model/:name` | List/create/delete models - generates a Gazebo SDF + Xdyn YAML from structured JSON (mesh, sensors, propellers, rudders, damping matrices, etc.) |
-| **Scenarios** | `GET /scenarios`, `GET /scenario/:file_name`, `POST /scenario`, `PUT /scenario`, `DELETE /scenario/:name` | Create/edit/save/delete scenarios (name, agents, environment, reference position) |
+| **Scenarios** | `GET /scenarios`, `GET /scenario/:file_name`, `POST /scenario`, `PUT /scenario/:file_name`, `DELETE /scenario/:file_name` | Create/edit/save/delete scenarios (name, agents, environment, reference position) |
 | **Instances** | `GET /instances`, `GET /instance/:name`, `POST /instance`, `DELETE /instance/:name` | List/inspect/create/delete simulation instances - **see Known Issues, create/delete are currently stubs** |
-| **Runtime control** | `GET /instance/:instance/vessels`, `GET /instance/:instance/vessel?name=`, `POST /instance/:instance/vessel`, `POST /instance/:instance/vessels`, `DELETE /instance/:instance/vessels`, `POST /instance/:instance/start-scenario`, `POST /instance/:instance/stop-scenario` | Spawn/move/delete vessels via MAS commands, and launch/stop a saved scenario, against a running instance |
+| **Runtime control** | `GET /instance/:instance/vessels`, `GET /instance/:instance/vessel?name=`, `POST /instance/:instance/vessel`, `POST /instance/:instance/vessels`, `DELETE /instance/:instance/vessels`, `POST /instance/:instance/start-scenario`, `POST /instance/:instance/stop-scenario`, `GET /instance/:instance/running-scenario` | Spawn/move/delete vessels via MAS commands, and launch/stop a saved scenario, against a running instance |
 | **Upload** | `POST /upload` | File upload (e.g. STL meshes for new models) |
 | **Areas** | `POST /areas`, `GET /areas`, `GET /areas/:id`, `GET /areas/lookup?lat=&lon=` | Save/list labelled GPS polygons with an optional occupancy (0–100); classify a coordinate as inside stored areas, or else sea/land from OpenStreetMap coastlines - see [Areas & Occupancy Map](#areas--occupancy-map) |
 

@@ -114,4 +114,8 @@ export class GeoPoint {
   public set altitude(value: number) {
     this.#altitude = value;
   }
+
+  toJSON(): { latitude: number; longitude: number; altitude: number } {
+    return { latitude: this.#latitude, longitude: this.#longitude, altitude: this.#altitude };
+  }
 }

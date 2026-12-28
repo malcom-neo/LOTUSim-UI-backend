@@ -25,7 +25,7 @@
  * - GET    /scenario/:file_name -> Get a specific scenario.
  * - POST   /scenario            -> Create a new scenario.
  * - PUT    /scenario/:file_name -> Update an existing scenario.
- * - DELETE /scenario/:name      -> Delete a scenario by name.
+ * - DELETE /scenario/:file_name -> Delete a scenario by name.
  *
  */
 
@@ -34,7 +34,7 @@ import fs from "fs";
 import yaml from "yaml";
 import { Router, Request, Response } from "express";
 import { ScenarioParser, Scenario } from "../interfaces/lotusim/scenario";
-import { scenariosPath, errorMessage } from "../utils";
+import { scenariosPath, errorMessage, isPlainFileName } from "../utils";
 
 // ─── Request / Response Types ────────────────────────────────
 
@@ -347,9 +347,9 @@ const createScenarioFromRequest = (body: CreateScenarioRequest): Scenario => {
         waypoint_interface: {
           enabled: agent.waypointInterface.enabled,
           loop: agent.waypointInterface.loop,
-          linear_acceleration_limit: agent.waypointInterface.linearAccelLimit,
-          angular_acceleration_limit: agent.waypointInterface.angularAccelLimit,
-          angular_velocity_limit: agent.waypointInterface.angularVelLimit,
+          linear_acc_limit: agent.waypointInterface.linearAccelLimit,
+          angular_acc_limit: agent.waypointInterface.angularAccelLimit,
+          angular_vel_limit: agent.waypointInterface.angularVelLimit,
           mode: agent.waypointInterface.mode,
           ...(agent.waypointInterface.waypoints !== undefined && {
             waypoints: agent.waypointInterface.waypoints,
@@ -456,6 +456,13 @@ router.get("/scenario/:file_name", async (req: Request, res: Response): Promise<
       });
       return;
     }
+    if (!isPlainFileName(file_name)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid scenario name",
+      });
+      return;
+    }
 
     const fileName =
       file_name.endsWith(".yaml") || file_name.endsWith(".yml") ? file_name : `${file_name}.yaml`;
@@ -508,6 +515,14 @@ router.post(
         return;
       }
 
+      if (!isPlainFileName(req.body.name)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid field: name",
+        });
+        return;
+      }
+
       const fileName = `${req.body.name}.yaml`;
       const filePath = path.join(scenariosPath, fileName);
       const { scenario } = await createScenarioFile(filePath, req.body);
@@ -548,6 +563,13 @@ router.put(
         });
         return;
       }
+      if (!isPlainFileName(file_name)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid scenario name",
+        });
+        return;
+      }
       const fileName =
         file_name.endsWith(".yaml") || file_name.endsWith(".yml") ? file_name : `${file_name}.yaml`;
       const validation = validateScenarioRequest(req.body);
@@ -581,17 +603,24 @@ router.put(
 );
 
 /**
- * DELETE /scenario/:name
+ * DELETE /scenario/:file_name
  * Deletes a scenario file by name
  */
-router.delete("/scenario/:name", async (req: Request, res: Response): Promise<void> => {
+router.delete("/scenario/:file_name", async (req: Request, res: Response): Promise<void> => {
   try {
-    const { name } = req.params;
+    const { file_name: name } = req.params;
 
     if (!name) {
       res.status(400).json({
         success: false,
         message: "Scenario name is required",
+      });
+      return;
+    }
+    if (!isPlainFileName(name)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid scenario name",
       });
       return;
     }
