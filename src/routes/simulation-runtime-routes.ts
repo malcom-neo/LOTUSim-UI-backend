@@ -11,179 +11,129 @@
  * - POST   /instance/:instance/vessel        : Send a MAS command to a single vessel.
  * - DELETE /instance/:instance/vessels       : Delete all vessels in an instance.
  * - GET    /instance/:instance/vessel?name=  : Get the position of a specific vessel.
+ * - POST   /instance/:instance/start-scenario   : Launch a saved scenario.
+ * - POST   /instance/:instance/stop-scenario    : Stop the running scenario.
+ * - GET    /instance/:instance/running-scenario : Get the name of the running scenario.
  */
 
-import path from "path";
-import { Router, Request, Response } from "express";
+import { Router } from "express";
+import { badRequest, handle, notFound } from "../http";
 import { MASCmdRequest, MASCmdArrayRequest, rosInstances } from "../interfaces/ros";
-import { VesselPosition } from "../interfaces/geometry";
-import { Scenario } from "../interfaces/lotusim/scenario";
-import { errorMessage, isPlainFileName, scenariosPath } from "../utils";
+import { readScenario, scenarioFileName } from "../scenarios/scenarios-store";
+import { isPlainFileName } from "../utils";
+
+/**
+ * Where the scenario takes place, or undefined when its file cannot be read: the scenario
+ * has been launched by then, so that is no reason to fail the request.
+ */
+const readReferencePosition = async (scenarioName: string) => {
+  try {
+    const scenario = await readScenario(scenarioFileName(scenarioName));
+    if (!scenario) throw new Error(`Scenario '${scenarioName}' not found`);
+    const { latitude, longitude, altitude } = scenario.referencePosition;
+    return { latitude, longitude, altitude };
+  } catch (err) {
+    console.warn("Could not read scenario file for referencePosition:", err);
+    return undefined;
+  }
+};
 
 const router = Router();
 
-router.get("/instance/:instance/vessels", (req: Request, res: Response): void => {
-  const { instance } = req.params;
-  const mapping = rosInstances.getInstancevesselPositionMap(instance);
+// ─── Vessels ─────────────────────────────────────────────────
 
-  if (!mapping) {
-    res.status(404).json({ success: false, message: `Instance '${instance}' not found.` });
-    return;
-  }
-
-  const result: VesselPosition[] = Array.from(mapping.values());
-  res.status(200).json({ success: true, vessels: result });
-});
-
-router.get("/instance/:instance/vessel", (req: Request, res: Response): void => {
-  const { instance } = req.params;
-  const { name } = req.query as { name?: string };
-
-  if (!name) {
-    res.status(400).json({ success: false, message: "Query parameter 'name' is required." });
-    return;
-  }
-
-  const vesselInfo = rosInstances.getVesselPosition(instance, name);
-  if (!vesselInfo) {
-    res.status(404).json({
-      success: false,
-      message: `Vessel '${name}' not found in instance '${instance}'.`,
-    });
-    return;
-  }
-
-  res.status(200).json({ success: true, vessel: vesselInfo });
-});
-
-router.post("/instance/:instance/vessel", async (req: Request, res: Response): Promise<void> => {
-  try {
+router.get(
+  "/instance/:instance/vessels",
+  handle("listing vessels", (req, res) => {
     const { instance } = req.params;
-    const cmd = req.body as MASCmdRequest;
-    const ok = await rosInstances.sendMASCmd(instance, cmd);
-    if (ok) {
-      res.status(200).json({ success: true, message: "MAS command accepted." });
-    } else {
-      res.status(400).json({ success: false, message: "MAS command rejected." });
-    }
-  } catch (err) {
-    console.error("POST /vessel error:", err);
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
+    const vessels = rosInstances.getInstancevesselPositionMap(instance);
+    if (!vessels) throw notFound(`Instance '${instance}' not found.`);
+    res.status(200).json({ success: true, vessels: Array.from(vessels.values()) });
+  }),
+);
 
-router.post("/instance/:instance/vessels", async (req: Request, res: Response): Promise<void> => {
-  try {
+router.get(
+  "/instance/:instance/vessel",
+  handle("reading vessel", (req, res) => {
     const { instance } = req.params;
-    const cmds = (req.body as MASCmdArrayRequest).cmd;
-    const ok = await rosInstances.sendMASCmdArray(instance, cmds);
-    if (ok) {
-      res.status(200).json({ success: true, message: "MAS command array accepted." });
-    } else {
-      res.status(400).json({ success: false, message: "MAS command array rejected." });
-    }
-  } catch (err) {
-    console.error("POST /vessels error:", err);
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
+    const { name } = req.query as { name?: string };
+    if (!name) throw badRequest("Query parameter 'name' is required.");
 
-router.delete("/instance/:instance/vessels", (req: Request, res: Response): void => {
-  try {
-    const { instance } = req.params;
-    rosInstances.clearVessels(instance);
+    const vessel = rosInstances.getVesselPosition(instance, name);
+    if (!vessel) throw notFound(`Vessel '${name}' not found in instance '${instance}'.`);
+    res.status(200).json({ success: true, vessel });
+  }),
+);
+
+router.post(
+  "/instance/:instance/vessel",
+  handle("sending MAS command", async (req, res) => {
+    const ok = await rosInstances.sendMASCmd(req.params.instance, req.body as MASCmdRequest);
+    if (!ok) throw badRequest("MAS command rejected.");
+    res.status(200).json({ success: true, message: "MAS command accepted." });
+  }),
+);
+
+router.post(
+  "/instance/:instance/vessels",
+  handle("sending MAS command array", async (req, res) => {
+    const { cmd } = req.body as MASCmdArrayRequest;
+    const ok = await rosInstances.sendMASCmdArray(req.params.instance, cmd);
+    if (!ok) throw badRequest("MAS command array rejected.");
+    res.status(200).json({ success: true, message: "MAS command array accepted." });
+  }),
+);
+
+router.delete(
+  "/instance/:instance/vessels",
+  handle("clearing vessels", (req, res) => {
+    rosInstances.clearVessels(req.params.instance);
     res.status(200).json({ success: true, message: "All vessels cleared." });
-  } catch (err) {
-    console.error("DELETE /vessels error:", err);
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
+  }),
+);
+
+// ─── Scenario ────────────────────────────────────────────────
 
 router.post(
   "/instance/:instance/start-scenario",
-  async (req: Request, res: Response): Promise<void> => {
-    try {
-      const { instance } = req.params;
-      const { scenario_name } = req.body;
+  handle("starting scenario", async (req, res) => {
+    const { scenario_name } = req.body;
+    if (!scenario_name) throw badRequest("scenario_name is required.");
+    if (!isPlainFileName(scenario_name)) throw badRequest("Invalid scenario_name.");
 
-      if (!scenario_name) {
-        res.status(400).json({ success: false, message: "scenario_name is required." });
-        return;
-      }
-      if (!isPlainFileName(scenario_name)) {
-        res.status(400).json({ success: false, message: "Invalid scenario_name." });
-        return;
-      }
+    const { success, message } = await rosInstances.launchScenario(
+      req.params.instance,
+      scenario_name,
+    );
+    if (!success) throw badRequest(message);
 
-      const { success, message } = await rosInstances.launchScenario(instance, scenario_name);
-      if (success) {
-        let referencePosition: { latitude: number; longitude: number; altitude: number } | undefined;
-        try {
-          const fileName =
-            scenario_name.endsWith(".yaml") || scenario_name.endsWith(".yml")
-              ? scenario_name
-              : `${scenario_name}.yaml`;
-          const scenario = await Scenario.fromFile(path.join(scenariosPath, fileName));
-          const rp = scenario.referencePosition;
-          referencePosition = {
-            latitude: rp.latitude,
-            longitude: rp.longitude,
-            altitude: rp.altitude,
-          };
-        } catch (err) {
-          console.warn("Could not read scenario file for referencePosition:", err);
-        }
-        res.status(200).json({
-          success: true,
-          message,
-          ...(referencePosition !== undefined && { referencePosition }),
-        });
-      } else {
-        res.status(400).json({ success: false, message });
-      }
-    } catch (err) {
-      console.error("POST /start-scenario:", err);
-      res.status(500).json({ success: false, message: errorMessage(err) });
-    }
-  },
+    // JSON leaves the position out when it is undefined.
+    const referencePosition = await readReferencePosition(scenario_name);
+    res.status(200).json({ success: true, message, referencePosition });
+  }),
 );
 
 router.post(
   "/instance/:instance/stop-scenario",
-  async (req: Request, res: Response): Promise<void> => {
-    try {
-      const { instance } = req.params;
-      const ok = await rosInstances.stopScenario(instance);
-      if (ok) {
-        res.status(200).json({ success: true, message: "Scenario stop request accepted." });
-      } else {
-        res.status(400).json({ success: false, message: "Scenario stop request rejected." });
-      }
-    } catch (err) {
-      console.error("POST /stop-scenario:", err);
-      res.status(500).json({ success: false, message: errorMessage(err) });
-    }
-  },
+  handle("stopping scenario", async (req, res) => {
+    const ok = await rosInstances.stopScenario(req.params.instance);
+    if (!ok) throw badRequest("Scenario stop request rejected.");
+    res.status(200).json({ success: true, message: "Scenario stop request accepted." });
+  }),
 );
 
-router.get("/instance/:instance/running-scenario", (req: Request, res: Response): void => {
-  const { instance } = req.params;
-
-  const scenario = rosInstances.getRunningScenario(instance);
-
-  if (scenario === undefined) {
-    res.status(404).json({
-      success: false,
-      message: `Instance '${instance}' not found.`,
+router.get(
+  "/instance/:instance/running-scenario",
+  handle("reading running scenario", (req, res) => {
+    const { instance } = req.params;
+    const scenario = rosInstances.getRunningScenario(instance);
+    if (scenario === undefined) throw notFound(`Instance '${instance}' not found.`);
+    res.status(200).json({
+      success: true,
+      running: scenario !== null,
+      scenario_name: scenario,
     });
-    return;
-  }
-
-  res.status(200).json({
-    success: true,
-    running: scenario !== null,
-    scenario_name: scenario,
-  });
-});
+  }),
+);
 
 export default router;

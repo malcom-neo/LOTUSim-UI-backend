@@ -24,9 +24,38 @@
  */
 
 import WebSocket from "ws";
-import { rosInstances, DiagnosticLog } from "./ros";
-import { GeoPoint } from "./geometry";
+import { rosInstances, DiagnosticLog, VesselPowerStatus } from "./ros";
+import { VesselPosition } from "./geometry";
+import { SensorInfo } from "../models/sdf-parser";
 import http from "http";
+
+/** The vessel's sensors, or none when its model cannot be read. */
+const readSensors = async (instance: string, vesselName: string): Promise<SensorInfo[]> => {
+  try {
+    return await rosInstances.getVesselSensors(instance, vesselName);
+  } catch (err) {
+    console.error(`Failed to get sensors for vessel '${vesselName}':`, err);
+    return [];
+  }
+};
+
+/** What the UI receives about one vessel. */
+const describeVessel = async (
+  instance: string,
+  vesselName: string,
+  position: VesselPosition,
+  power?: VesselPowerStatus,
+) => ({
+  vesselName,
+  geoPoint: {
+    latitude: position.geoPoint?.latitude,
+    longitude: position.geoPoint?.longitude,
+    altitude: position.geoPoint?.altitude,
+  },
+  heading: position.heading,
+  sensors: await readSensors(instance, vesselName),
+  power: power ? { activeProvider: power.activeProvider, providers: power.providers } : null,
+});
 
 /**
  * WebSocketServer class for handling real-time vessel position updates.
@@ -78,15 +107,14 @@ export class WebSocketServer {
           const parsed = JSON.parse(data.toString());
           const instanceName = parsed.instance;
 
-          if (typeof parsed.instance !== "string") {
+          if (typeof instanceName !== "string") {
             ws.send('Error: "instance" field must be a string.');
             return;
-          } else {
-            if (!this.clientNameWsMapping.get(instanceName)) {
-              console.log(`Client connected with instance: ${instanceName}`);
-              this.clientNameWsMapping.set(instanceName, ws);
-              this.wsClientNameMapping.set(ws, instanceName);
-            }
+          }
+          if (!this.clientNameWsMapping.get(instanceName)) {
+            console.log(`Client connected with instance: ${instanceName}`);
+            this.clientNameWsMapping.set(instanceName, ws);
+            this.wsClientNameMapping.set(ws, instanceName);
           }
         } catch (error) {
           console.error("Error parsing client message:", error);
@@ -134,30 +162,10 @@ export class WebSocketServer {
         }
 
         const powerStatusMap = rosInstances.getInstancePowerStatusMap(clientName);
-
         const jsonArray = await Promise.all(
-          Array.from(vesselPositionMap.entries()).map(async ([vesselName, vesselInfo]) => {
-            const power = powerStatusMap?.get(vesselName);
-
-            let sensors: import("../models/sdf-parser").SensorInfo[] = [];
-            try {
-              sensors = await rosInstances.getVesselSensors(clientName, vesselName);
-            } catch (err) {
-              console.error(`Failed to get sensors for vessel '${vesselName}':`, err);
-            }
-
-            return {
-              vesselName,
-              geoPoint: {
-                latitude: vesselInfo.geoPoint?.latitude,
-                longitude: vesselInfo.geoPoint?.longitude,
-                altitude: vesselInfo.geoPoint?.altitude,
-              },
-              heading: vesselInfo.heading,
-              sensors,
-              power: power ? { activeProvider: power.activeProvider, providers: power.providers } : null,
-            };
-          }),
+          Array.from(vesselPositionMap, ([vesselName, position]) =>
+            describeVessel(clientName, vesselName, position, powerStatusMap?.get(vesselName)),
+          ),
         );
 
         if (ws.readyState === WebSocket.OPEN) {
