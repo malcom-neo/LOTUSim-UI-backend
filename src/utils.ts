@@ -52,6 +52,11 @@ export const defaultsPath = resolveEnvPath(
 export const isPlainFileName = (name: unknown): name is string =>
   typeof name === "string" && name !== "" && name !== "." && name !== ".." && !/[/\\\0]/.test(name);
 
+// ─── Errors ──────────────────────────────────────────────────
+
+export const errorMessage = (err: unknown): string =>
+  err instanceof Error ? err.message : "Internal server error";
+
 // ─── Geometry ────────────────────────────────────────────────
 
 /**
@@ -84,9 +89,6 @@ export function bearingToEnuYawRad(bearingDeg: number): number {
  * Extracts a GPS heading (degrees, [0, 360)) from a quaternion.
  * Converts ENU yaw (Gazebo convention) to NED heading.
  */
-export const errorMessage = (err: unknown): string =>
-  err instanceof Error ? err.message : "Internal server error";
-
 export function quaternionToGpsHeading(qx: number, qy: number, qz: number, qw: number): number {
   const siny_cosp = 2 * (qw * qz + qx * qy);
   const cosy_cosp = 1 - 2 * (qy * qy + qz * qz);

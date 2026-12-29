@@ -25,6 +25,8 @@
  *
  * Endpoints:
  * - GET    /models           -> List all available models.
+ * - GET    /defaults         -> Sensor and power provider types with their defaults.
+ * - GET    /model/:name/info -> Sensors and power providers defined in a model's SDF.
  * - POST   /model            -> Create a new model (SDF + Xdyn YAML).
  * - DELETE /model/:name      -> Delete an existing model by name (also
  *                               DELETE /model?name=, as earlier frontends sent).
@@ -38,7 +40,9 @@
 
 import fs from "fs";
 import path from "path";
-import { Router, Request, Response } from "express";
+import { Router, Response } from "express";
+import { pathExists } from "../files";
+import { badRequest, handle, HttpError, notFound } from "../http";
 import { modelsPath, errorMessage } from "../utils";
 import { SDF } from "../models/sdf";
 import {
@@ -85,28 +89,19 @@ export interface CreateModelRequestBody {
 
 // ─── Validation ──────────────────────────────────────────────
 
-type ValidationResult = { valid: true } | { valid: false; error: string };
-
-const invalid = (error: string): ValidationResult => ({ valid: false, error });
-
-const validateCreateModelRequest = (body: CreateModelRequestBody): ValidationResult => {
+const validateCreateModelRequest = (body: CreateModelRequestBody): void => {
   if (!body.modelName || typeof body.modelName !== "string")
-    return invalid("Missing or invalid field: modelName");
-  if (body.xdyn && !body.xdyn.name) return invalid("Missing field: xdyn.name");
-  return { valid: true };
+    throw badRequest("Missing or invalid field: modelName");
+  if (body.xdyn && !body.xdyn.name) throw badRequest("Missing field: xdyn.name");
 };
 
 // ─── Helpers ─────────────────────────────────────────────────
 
-const safeParse2DMatrix = (input: string | number[][]): number[][] =>
-  typeof input === "string" ? JSON.parse(input) : input;
+/** Matrices and curves come either as arrays or as JSON text typed into the form. */
+const parseIfText = <T>(input: string | T): T =>
+  typeof input === "string" ? (JSON.parse(input) as T) : input;
 
-const safeParse1DArray = (input: string | number[]): number[] =>
-  typeof input === "string" ? JSON.parse(input) : input;
-
-const ensureDirectory = (dirPath: string): Promise<void> =>
-  fs.promises.mkdir(dirPath, { recursive: true }).then(() => undefined);
-
+/** The model's folder, or null when `name` would not be directly inside the models folder. */
 const resolveModelPath = (name: unknown): string | null => {
   if (!name || typeof name !== "string") return null;
   const root = path.resolve(modelsPath);
@@ -129,12 +124,12 @@ const buildXdynFile = (xdyn: NonNullable<CreateModelRequestBody["xdyn"]>): strin
   yaml.bodyFrameRelativeToMeshFrame = xdyn.bodyFrameRelativeToMeshFrame;
   yaml.hydroForcesCalcPoint = xdyn.hydroForcesCalcPoint;
   yaml.centerOfInertia = xdyn.centerOfInertia;
-  yaml.inertiaMatrixAtBuoyancy = safeParse2DMatrix(xdyn.inertiaMatrixAtBuoyancy);
-  yaml.addedMass = safeParse2DMatrix(xdyn.addedMass);
-  yaml.linearDamping = safeParse2DMatrix(xdyn.linearDamping);
-  yaml.quadraticDamping = safeParse2DMatrix(xdyn.quadraticDamping);
-  yaml.resistanceCurveSpeed = safeParse1DArray(xdyn.resistanceCurveSpeed);
-  yaml.resistanceCurveResistance = safeParse1DArray(xdyn.resistanceCurveResistance);
+  yaml.inertiaMatrixAtBuoyancy = parseIfText(xdyn.inertiaMatrixAtBuoyancy);
+  yaml.addedMass = parseIfText(xdyn.addedMass);
+  yaml.linearDamping = parseIfText(xdyn.linearDamping);
+  yaml.quadraticDamping = parseIfText(xdyn.quadraticDamping);
+  yaml.resistanceCurveSpeed = parseIfText(xdyn.resistanceCurveSpeed);
+  yaml.resistanceCurveResistance = parseIfText(xdyn.resistanceCurveResistance);
   yaml.propellers = xdyn.propellers;
   yaml.controlSurfaces = xdyn.rudders;
   yaml.propellerWithRudders = xdyn.propellerWithRudders;
@@ -148,70 +143,54 @@ const buildXdynFile = (xdyn: NonNullable<CreateModelRequestBody["xdyn"]>): strin
  * GET /models
  * Lists all model directories.
  */
-router.get("/models", async (req: Request, res: Response): Promise<void> => {
-  try {
-    const entries = await fs.promises.readdir(modelsPath, { withFileTypes: true });
+router.get(
+  "/models",
+  handle("listing models", async (_req, res) => {
+    const entries = await fs.promises
+      .readdir(modelsPath, { withFileTypes: true })
+      .catch((err: unknown) => {
+        throw new HttpError(500, "Error reading models directory", {
+          details: errorMessage(err),
+          cause: err,
+        });
+      });
     const models = entries.filter((e) => e.isDirectory()).map((e) => e.name);
-
     res.json({ success: true, count: models.length, models });
-  } catch (err: unknown) {
-    res.status(500).json({
-      success: false,
-      message: "Error reading models directory",
-      details: errorMessage(err),
-    });
-  }
-});
+  }),
+);
 
 /**
  * GET /model/:name
  * Gets info about a specific model.
  */
-router.get("/model/:name", async (req: Request, res: Response): Promise<void> => {
-  try {
+router.get(
+  "/model/:name",
+  handle("reading model", async (req, res) => {
     const { name } = req.params;
     const modelPath = resolveModelPath(name);
-    if (!modelPath) {
-      res.status(400).json({ success: false, message: "Invalid model name" });
-      return;
-    }
-
-    try {
-      await fs.promises.access(modelPath);
-    } catch {
-      res.status(404).json({ success: false, message: `Model '${name}' not found` });
-      return;
-    }
+    if (!modelPath) throw badRequest("Invalid model name");
+    if (!(await pathExists(modelPath))) throw notFound(`Model '${name}' not found`);
 
     const files = await fs.promises.readdir(modelPath);
     res.json({ success: true, model: name, files });
-  } catch (err: unknown) {
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
+  }),
+);
 
 /**
  * POST /model
  * Creates a new model (SDF + optionally Xdyn YAML).
  */
-router.post("/model", async (req: Request, res: Response): Promise<void> => {
-  try {
+router.post(
+  "/model",
+  handle("creating model", async (req, res) => {
     const body = req.body as CreateModelRequestBody;
-
-    const validation = validateCreateModelRequest(body);
-    if (!validation.valid) {
-      res.status(400).json({ success: false, message: validation.error });
-      return;
-    }
+    validateCreateModelRequest(body);
 
     const { modelName, sensors, xdyn } = body;
     const folderPath = resolveModelPath(modelName);
-    if (!folderPath) {
-      res.status(400).json({ success: false, message: "Invalid field: modelName" });
-      return;
-    }
+    if (!folderPath) throw badRequest("Invalid field: modelName");
 
-    await ensureDirectory(folderPath);
+    await fs.promises.mkdir(folderPath, { recursive: true });
 
     const sdfContent = buildSdfFile(modelName, sensors);
     await fs.promises.writeFile(path.join(folderPath, "model.sdf"), sdfContent, "utf-8");
@@ -225,67 +204,67 @@ router.post("/model", async (req: Request, res: Response): Promise<void> => {
       success: true,
       message: `Model '${modelName}' created successfully`,
     });
-  } catch (err: unknown) {
-    console.error("Error creating model:", err);
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
+  }),
+);
 
-/** GET /defaults: sensor and power types with their defaults (lotusim_defaults.yaml) */
-router.get("/defaults", (req: Request, res: Response): void => {
-  try {
+/**
+ * GET /defaults
+ * Sensor and power provider types with their defaults (lotusim_defaults.yaml).
+ */
+router.get(
+  "/defaults",
+  handle("reading the defaults", (_req, res) => {
     res.json({ success: true, ...loadDefaults() });
-  } catch (err: unknown) {
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
+  }),
+);
 
-/** GET /model/:name/info: sensors and power providers defined in the model's SDF */
-router.get("/model/:name/info", async (req: Request, res: Response): Promise<void> => {
-  try {
-    const info = await parseModelSdf(req.params.name);
+/**
+ * GET /model/:name/info
+ * Sensors and power providers defined in the model's SDF.
+ */
+router.get(
+  "/model/:name/info",
+  handle("reading model info", async (req, res) => {
+    const { name } = req.params;
+    if (!resolveModelPath(name)) throw badRequest("Invalid model name");
+
+    const info = await parseModelSdf(name);
     res.json({
       success: true,
-      sensors: info.sensors.map((s) => ({ name: s.name, type: s.gzType ?? s.type, details: s.details })),
+      sensors: info.sensors.map((s) => ({
+        name: s.name,
+        type: s.gzType ?? s.type,
+        details: s.details,
+      })),
       powerProviders: info.powerDevices,
     });
-  } catch (err: unknown) {
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
+  }),
+);
 
 /**
  * DELETE /model/:name (or DELETE /model?name=)
  * Deletes a model by name.
  */
 const deleteModel = async (name: unknown, res: Response): Promise<void> => {
-  try {
-    const modelPath = resolveModelPath(name);
-    if (!modelPath) {
-      res.status(400).json({ success: false, message: "Missing or invalid model name" });
-      return;
-    }
+  const modelPath = resolveModelPath(name);
+  if (!modelPath) throw badRequest("Missing or invalid model name");
+  if (!(await pathExists(modelPath))) throw notFound(`Model '${name}' not found`);
 
-    try {
-      await fs.promises.access(modelPath);
-    } catch {
-      res.status(404).json({ success: false, message: `Model '${name}' not found` });
-      return;
-    }
+  await fs.promises.rm(modelPath, { recursive: true, force: true });
 
-    await fs.promises.rm(modelPath, { recursive: true, force: true });
-
-    res.status(200).json({
-      success: true,
-      message: `Model '${name}' deleted successfully`,
-    });
-  } catch (err: unknown) {
-    console.error("Error deleting model:", err);
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
+  res.status(200).json({
+    success: true,
+    message: `Model '${name}' deleted successfully`,
+  });
 };
 
-router.delete("/model/:name", (req: Request, res: Response) => deleteModel(req.params.name, res));
-router.delete("/model", (req: Request, res: Response) => deleteModel(req.query.name, res));
+router.delete(
+  "/model/:name",
+  handle("deleting model", (req, res) => deleteModel(req.params.name, res)),
+);
+router.delete(
+  "/model",
+  handle("deleting model", (req, res) => deleteModel(req.query.name, res)),
+);
 
 export default router;

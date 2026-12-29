@@ -32,64 +32,63 @@
  *
  */
 
-import { Router, Request, Response } from "express";
-import upload from "../middleware/upload";
-import { Express } from "express";
+import { Express, Router } from "express";
 import path from "path";
 import fs from "fs";
+import { badRequest, handle } from "../http";
+import upload from "../middleware/upload";
 import { isPlainFileName, modelsPath } from "../utils";
+
+const IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 
 /** Multer has already saved the files when the route runs, so a refused request removes them. */
 const discardUploads = async (files: Express.Multer.File[] = []): Promise<void> => {
   await Promise.all(files.map((file) => fs.promises.rm(file.path, { force: true })));
 };
 
+/** The name the file gets in the model's folder. */
+const finalFileName = (file: Express.Multer.File, modelName: string): string => {
+  const ext = path.extname(file.originalname);
+  if (file.fieldname === "stlFile") return `${modelName}.stl`;
+  if (IMAGE_EXTENSIONS.includes(ext.toLowerCase())) return "preview";
+  return `${file.fieldname}${ext}`;
+};
+
 const router = Router();
 
-router.post("/upload", upload.any(), async (req: Request, res: Response): Promise<void> => {
-  const modelName = req.body.modelName;
-  const files = req.files as Express.Multer.File[];
+router.post(
+  "/upload",
+  upload.any(),
+  handle("uploading files", async (req, res) => {
+    const { modelName } = req.body;
+    const files = req.files as Express.Multer.File[];
 
-  if (!modelName || !files || files.length === 0) {
-    await discardUploads(files);
-    res.status(400).json({ success: false, message: "Missing modelName or files" });
-    return;
-  }
-
-  if (!isPlainFileName(modelName) || !files.every((file) => isPlainFileName(file.fieldname))) {
-    await discardUploads(files);
-    res.status(400).json({ success: false, message: "Invalid modelName or field name" });
-    return;
-  }
-
-  const modelDir = path.join(modelsPath, modelName);
-  await fs.promises.mkdir(modelDir, { recursive: true });
-
-  const movedPaths: Record<string, string> = {};
-
-  for (const file of files) {
-    let newFileName: string;
-    const ext = path.extname(file.originalname).toLowerCase();
-
-    if (file.fieldname === "stlFile") {
-      newFileName = `${modelName}.stl`;
-    } else if ([".jpg", ".jpeg", ".png", ".webp"].includes(ext)) {
-      newFileName = `preview`;
-    } else {
-      newFileName = `${file.fieldname}${path.extname(file.originalname)}`;
+    if (!modelName || !files || files.length === 0) {
+      await discardUploads(files);
+      throw badRequest("Missing modelName or files");
+    }
+    if (!isPlainFileName(modelName) || !files.every((file) => isPlainFileName(file.fieldname))) {
+      await discardUploads(files);
+      throw badRequest("Invalid modelName or field name");
     }
 
-    const newPath = path.join(modelDir, newFileName);
-    await fs.promises.rename(file.path, newPath);
-    movedPaths[file.fieldname] = newPath;
-  }
+    const modelDir = path.join(modelsPath, modelName);
+    await fs.promises.mkdir(modelDir, { recursive: true });
 
-  res.status(200).json({
-    success: true,
-    message: "Files uploaded and moved successfully",
-    modelName,
-    files: movedPaths,
-  });
-});
+    const movedPaths: Record<string, string> = {};
+    for (const file of files) {
+      const newPath = path.join(modelDir, finalFileName(file, modelName));
+      await fs.promises.rename(file.path, newPath);
+      movedPaths[file.fieldname] = newPath;
+    }
+
+    res.status(200).json({
+      success: true,
+      message: "Files uploaded and moved successfully",
+      modelName,
+      files: movedPaths,
+    });
+  }),
+);
 
 export default router;

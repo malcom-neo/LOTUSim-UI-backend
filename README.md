@@ -34,7 +34,7 @@ The server starts on **`http://localhost:5000`** by default - override with the 
 nix build .
 ```
 
-**`nix build .` on its own produces a build-and-typecheck artifact, not a runnable server.** `src/interfaces/ros.ts` requires `lotusim_msgs` at module load, and this repo deliberately does not depend on LOTUSim - so the standalone package carries core ROS messages only and exits at startup with *"The message required does not exist: lotusim_msgs"*. That is by design, not a bug.
+**`nix build .` on its own produces a build-and-typecheck artifact, not a runnable server.** `src/interfaces/ros/messages.ts` requires `lotusim_msgs` at module load, and this repo deliberately does not depend on LOTUSim - so the standalone package carries core ROS messages only and exits at startup with *"The message required does not exist: lotusim_msgs"*. That is by design, not a bug.
 
 A runnable server comes from [`naval-group/LOTUSim`](https://github.com/naval-group/LOTUSim), which passes its own messages in:
 

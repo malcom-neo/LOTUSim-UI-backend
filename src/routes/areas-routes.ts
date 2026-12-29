@@ -44,7 +44,8 @@
  *   occupancy; it does not change the lookup.
  */
 
-import { Router, Request, Response } from "express";
+import { Router, Request } from "express";
+import { badRequest, handle, HttpError, notFound } from "../http";
 import { errorMessage } from "../utils";
 import { classifySurface, GpsCoordinate } from "../geo/land-sea-map";
 import {
@@ -74,10 +75,6 @@ export interface CreateAreaRequestBody {
 
 // ─── Validation ──────────────────────────────────────────────
 
-type ValidationResult = { valid: true } | { valid: false; error: string };
-
-const invalid = (error: string): ValidationResult => ({ valid: false, error });
-
 const isValidLat = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v) && v >= -90 && v <= 90;
 
@@ -86,43 +83,43 @@ const isValidLon = (v: unknown): v is number =>
 
 const isNonBlankString = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 
-/** ?instance= may be left out, but not blank or repeated. */
-const isValidInstanceFilter = (v: unknown): v is string | undefined =>
-  v === undefined || isNonBlankString(v);
-
-const INVALID_INSTANCE_FILTER = "Query parameter instance must be one instance name";
-
-/** The :id of the path, or null after answering 400 when it is not a positive integer. */
-const parseAreaId = (req: Request, res: Response): number | null => {
-  const areaId = Number(req.params.id);
-  if (Number.isInteger(areaId) && areaId >= 1) return areaId;
-  res.status(400).json({ success: false, message: "Area id must be a positive integer" });
-  return null;
+/** The ?instance= filter: it may be left out, but not blank or repeated. */
+const parseInstanceFilter = (req: Request): string | undefined => {
+  const { instance } = req.query;
+  if (instance === undefined || isNonBlankString(instance)) return instance;
+  throw badRequest("Query parameter instance must be one instance name");
 };
 
-const validateCreateAreaRequest = (body: CreateAreaRequestBody): ValidationResult => {
-  if (!isNonBlankString(body?.instance)) return invalid("Missing or invalid field: instance");
-  if (!isNonBlankString(body.label)) return invalid("Missing or invalid field: label");
+const parseAreaId = (req: Request): number => {
+  const areaId = Number(req.params.id);
+  if (Number.isInteger(areaId) && areaId >= 1) return areaId;
+  throw badRequest("Area id must be a positive integer");
+};
+
+const areaNotFound = (areaId: number): HttpError => notFound(`Area ${areaId} not found`);
+
+const validateCreateAreaRequest = (body: CreateAreaRequestBody): void => {
+  if (!isNonBlankString(body?.instance)) throw badRequest("Missing or invalid field: instance");
+  if (!isNonBlankString(body.label)) throw badRequest("Missing or invalid field: label");
   if (!Array.isArray(body.polygons) || body.polygons.length === 0)
-    return invalid("Missing or invalid field: polygons (expected an array of polygons)");
+    throw badRequest("Missing or invalid field: polygons (expected an array of polygons)");
   if (
     body.occupancy !== undefined &&
     body.occupancy !== null &&
     !(Number.isInteger(body.occupancy) && body.occupancy >= 0 && body.occupancy <= 100)
   )
-    return invalid("Invalid field: occupancy (expected an integer from 0 to 100, or null)");
+    throw badRequest("Invalid field: occupancy (expected an integer from 0 to 100, or null)");
 
   for (const [i, polygon] of body.polygons.entries()) {
     if (!Array.isArray(polygon))
-      return invalid(`polygons[${i}] must be an array of { lat, lon } points`);
+      throw badRequest(`polygons[${i}] must be an array of { lat, lon } points`);
     for (const [j, point] of polygon.entries()) {
       if (!point || !isValidLat(point.lat) || !isValidLon(point.lon))
-        return invalid(`polygons[${i}][${j}] must be { lat: [-90, 90], lon: [-180, 180] }`);
+        throw badRequest(`polygons[${i}][${j}] must be { lat: [-90, 90], lon: [-180, 180] }`);
     }
     if (openRing(polygon).length < 3)
-      return invalid(`polygons[${i}] needs at least 3 distinct points`);
+      throw badRequest(`polygons[${i}] needs at least 3 distinct points`);
   }
-  return { valid: true };
 };
 
 // ─── Routes ──────────────────────────────────────────────────
@@ -131,14 +128,11 @@ const validateCreateAreaRequest = (body: CreateAreaRequestBody): ValidationResul
  * POST /areas
  * Saves the polygons under one label, for one instance.
  */
-router.post("/areas", (req: Request, res: Response): void => {
-  try {
+router.post(
+  "/areas",
+  handle("saving area", (req, res) => {
     const body = req.body as CreateAreaRequestBody;
-    const validation = validateCreateAreaRequest(body);
-    if (!validation.valid) {
-      res.status(400).json({ success: false, message: validation.error });
-      return;
-    }
+    validateCreateAreaRequest(body);
 
     const occupancy = body.occupancy ?? null;
     const areaId = saveArea(body.instance, body.label, body.polygons, occupancy);
@@ -149,11 +143,8 @@ router.post("/areas", (req: Request, res: Response): void => {
       occupancy,
       polygonCount: body.polygons.length,
     });
-  } catch (err: unknown) {
-    console.error("Error saving area:", err);
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
+  }),
+);
 
 /**
  * GET /areas                 -> every area: { areaId, instance, label, occupancy, createdAt,
@@ -162,22 +153,15 @@ router.post("/areas", (req: Request, res: Response): void => {
  * GET /areas?instance=<name> -> only that instance's areas
  * Newest first.
  */
-router.get("/areas", (req: Request, res: Response): void => {
-  const { instance } = req.query;
-  if (!isValidInstanceFilter(instance)) {
-    res.status(400).json({ success: false, message: INVALID_INSTANCE_FILTER });
-    return;
-  }
-
-  try {
+router.get(
+  "/areas",
+  handle("listing areas", (req, res) => {
+    const instance = parseInstanceFilter(req);
     const withPolygons = req.query.polygons === "true";
     const areas = withPolygons ? listAreasWithPolygons(instance) : listAreas(instance);
     res.json({ success: true, count: areas.length, areas });
-  } catch (err: unknown) {
-    console.error("Error listing areas:", err);
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
+  }),
+);
 
 /**
  * GET /areas/lookup?lat=&lon=[&instance=]
@@ -185,114 +169,74 @@ router.get("/areas", (req: Request, res: Response): void => {
  * one is given) and
  * their labels, or else whether the point is at sea or on land.
  */
-router.get("/areas/lookup", async (req: Request, res: Response): Promise<void> => {
-  const lat = Number(req.query.lat);
-  const lon = Number(req.query.lon);
-  const missing = req.query.lat === undefined || req.query.lon === undefined;
-  if (missing || !isValidLat(lat) || !isValidLon(lon)) {
-    res.status(400).json({
-      success: false,
-      message: "Query parameters lat ([-90, 90]) and lon ([-180, 180]) are required",
-    });
-    return;
-  }
-  const { instance } = req.query;
-  if (!isValidInstanceFilter(instance)) {
-    res.status(400).json({ success: false, message: INVALID_INSTANCE_FILTER });
-    return;
-  }
-  const point = { lat, lon };
+router.get(
+  "/areas/lookup",
+  handle("looking up areas", async (req, res) => {
+    const lat = Number(req.query.lat);
+    const lon = Number(req.query.lon);
+    const missing = req.query.lat === undefined || req.query.lon === undefined;
+    if (missing || !isValidLat(lat) || !isValidLon(lon))
+      throw badRequest("Query parameters lat ([-90, 90]) and lon ([-180, 180]) are required");
+    const instance = parseInstanceFilter(req);
+    const point = { lat, lon };
 
-  try {
     const areas = findAreasContaining(point, instance);
     if (areas.length > 0) {
       const labels = areas.map((area) => area.label);
       res.json({ success: true, lat, lon, source: "area", areas, labels });
       return;
     }
-  } catch (err: unknown) {
-    console.error("Error looking up areas:", err);
-    res.status(500).json({ success: false, message: errorMessage(err) });
-    return;
-  }
 
-  try {
-    const surface = await classifySurface(point);
-    res.json({ success: true, lat, lon, source: "overpass", ...surface });
-  } catch (err: unknown) {
-    console.error("Error querying Overpass:", err);
-    res.status(502).json({
-      success: false,
-      message: "Could not determine sea or land from the Overpass API",
-      details: errorMessage(err),
+    const surface = await classifySurface(point).catch((err: unknown) => {
+      throw new HttpError(502, "Could not determine sea or land from the Overpass API", {
+        details: errorMessage(err),
+        cause: err,
+      });
     });
-  }
-});
+    res.json({ success: true, lat, lon, source: "overpass", ...surface });
+  }),
+);
 
 /**
  * GET /areas/:id
  * One area with its polygons. Registered after /areas/lookup, so "lookup" is not an id.
  */
-router.get("/areas/:id", (req: Request, res: Response): void => {
-  const areaId = parseAreaId(req, res);
-  if (areaId === null) return;
-
-  try {
+router.get(
+  "/areas/:id",
+  handle("reading area", (req, res) => {
+    const areaId = parseAreaId(req);
     const area = getArea(areaId);
-    if (!area) {
-      res.status(404).json({ success: false, message: `Area ${areaId} not found` });
-      return;
-    }
+    if (!area) throw areaNotFound(areaId);
     res.json({ success: true, area });
-  } catch (err: unknown) {
-    console.error("Error reading area:", err);
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
+  }),
+);
 
 /**
  * PATCH /areas/:id
  * Changes the area's label.
  */
-router.patch("/areas/:id", (req: Request, res: Response): void => {
-  const areaId = parseAreaId(req, res);
-  if (areaId === null) return;
-  const label: unknown = req.body?.label;
-  if (!isNonBlankString(label)) {
-    res.status(400).json({ success: false, message: "Missing or invalid field: label" });
-    return;
-  }
-
-  try {
-    if (!renameArea(areaId, label)) {
-      res.status(404).json({ success: false, message: `Area ${areaId} not found` });
-      return;
-    }
+router.patch(
+  "/areas/:id",
+  handle("renaming area", (req, res) => {
+    const areaId = parseAreaId(req);
+    const label: unknown = req.body?.label;
+    if (!isNonBlankString(label)) throw badRequest("Missing or invalid field: label");
+    if (!renameArea(areaId, label)) throw areaNotFound(areaId);
     res.json({ success: true, message: `Area ${areaId} renamed to '${label.trim()}'` });
-  } catch (err: unknown) {
-    console.error("Error renaming area:", err);
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
+  }),
+);
 
 /**
  * DELETE /areas/:id
  * Deletes the area and its polygons.
  */
-router.delete("/areas/:id", (req: Request, res: Response): void => {
-  const areaId = parseAreaId(req, res);
-  if (areaId === null) return;
-
-  try {
-    if (!deleteArea(areaId)) {
-      res.status(404).json({ success: false, message: `Area ${areaId} not found` });
-      return;
-    }
+router.delete(
+  "/areas/:id",
+  handle("deleting area", (req, res) => {
+    const areaId = parseAreaId(req);
+    if (!deleteArea(areaId)) throw areaNotFound(areaId);
     res.json({ success: true, message: `Area ${areaId} deleted` });
-  } catch (err: unknown) {
-    console.error("Error deleting area:", err);
-    res.status(500).json({ success: false, message: errorMessage(err) });
-  }
-});
+  }),
+);
 
 export default router;

@@ -1,18 +1,11 @@
+import fs from "fs";
 import * as yaml from "yaml";
 import { Scalar } from "yaml";
 import { GeoPoint } from "../geometry";
-import { DomainType } from "./physics-interface/physics-interface-base";
 import { parseEnum } from "./common-functions";
+import { Environment, defaultEnvironment } from "./environment";
 import {
-  Atmosphere,
-  Ocean,
-  Visibility,
-  Environment,
-  WeatherCondition,
-  WaveSpectrum,
-  defaultEnvironment,
-} from "./environment";
-import {
+  DomainType,
   PhysicsInterface,
   DomainConfig,
   InterfaceParams,
@@ -51,6 +44,13 @@ export interface Agent {
   powerProviders?: PowerProviderConfig[];
 }
 
+/** The path of the waypoint follower's mode, leaving out the parts that are not set. */
+const waypointPath = ({ waypoints, line, circle }: WaypointFollowerInterface) => ({
+  ...(waypoints !== undefined && { waypoints }),
+  ...(line !== undefined && { line }),
+  ...(circle !== undefined && { circle }),
+});
+
 // AHOY check waypointfollowerInterface params. Missing range_tolerance and need to rename acc to accel
 // Main scenario structure
 export class Scenario {
@@ -85,8 +85,7 @@ export class Scenario {
     this.timeOfDay = timeOfDay;
     this.date = date;
     this.referencePosition = referencePosition;
-    // this.environment = environment;
-    this.environment = defaultEnvironment;
+    this.environment = environment;
     this.agents = agents;
   }
 
@@ -130,11 +129,7 @@ export class Scenario {
     this.agents.forEach((agent, name) => {
       agentsObj[name] = {
         model: agent.model,
-        position: {
-          latitude: agent.position.latitude,
-          longitude: agent.position.longitude,
-          altitude: agent.position.altitude,
-        },
+        position: agent.position.toJSON(),
         heading: agent.heading,
         physicsInterface: agent.physicsInterface
           ? {
@@ -160,15 +155,7 @@ export class Scenario {
               angularAccelLimit: agent.waypointInterface.angularAccelLimit,
               angularVelLimit: agent.waypointInterface.angularVelLimit,
               mode: agent.waypointInterface.mode,
-              ...(agent.waypointInterface.waypoints !== undefined && {
-                waypoints: agent.waypointInterface.waypoints,
-              }),
-              ...(agent.waypointInterface.line !== undefined && {
-                line: agent.waypointInterface.line,
-              }),
-              ...(agent.waypointInterface.circle !== undefined && {
-                circle: agent.waypointInterface.circle,
-              }),
+              ...waypointPath(agent.waypointInterface),
             }
           : undefined,
         ...(agent.sensors?.length && { sensors: agent.sensors }),
@@ -184,11 +171,7 @@ export class Scenario {
       tags: this.tags,
       timeOfDay: this.timeOfDay,
       date: this.date,
-      referencePosition: {
-        latitude: this.referencePosition.latitude,
-        longitude: this.referencePosition.longitude,
-        altitude: this.referencePosition.altitude,
-      },
+      referencePosition: this.referencePosition.toJSON(),
       environment: this.environment,
       agents: agentsObj,
     };
@@ -208,11 +191,7 @@ export class Scenario {
     this.agents.forEach((agent, name) => {
       agentsObj[name] = {
         model: agent.model,
-        position: {
-          latitude: agent.position.latitude,
-          longitude: agent.position.longitude,
-          altitude: agent.position.altitude,
-        },
+        position: agent.position.toJSON(),
         heading: agent.heading,
         physics_interface: agent.physicsInterface
           ? {
@@ -239,15 +218,7 @@ export class Scenario {
               angular_acc_limit: agent.waypointInterface.angularAccelLimit,
               angular_vel_limit: agent.waypointInterface.angularVelLimit,
               mode: agent.waypointInterface.mode,
-              ...(agent.waypointInterface.waypoints !== undefined && {
-                waypoints: agent.waypointInterface.waypoints,
-              }),
-              ...(agent.waypointInterface.line !== undefined && {
-                line: agent.waypointInterface.line,
-              }),
-              ...(agent.waypointInterface.circle !== undefined && {
-                circle: agent.waypointInterface.circle,
-              }),
+              ...waypointPath(agent.waypointInterface),
             }
           : undefined,
         ...(agent.sensors?.length && { sensors: agent.sensors }),
@@ -263,11 +234,7 @@ export class Scenario {
       tags: this.tags,
       time_of_day: Scenario.quotedScalar(this.timeOfDay),
       date: Scenario.quotedScalar(this.date),
-      reference_position: {
-        latitude: this.referencePosition.latitude,
-        longitude: this.referencePosition.longitude,
-        altitude: this.referencePosition.altitude,
-      },
+      reference_position: this.referencePosition.toJSON(),
       environment: this.environment,
       agents: agentsObj,
     };
@@ -279,223 +246,145 @@ export class Scenario {
   }
 }
 
+const parsePosition = (raw: any): GeoPoint =>
+  new GeoPoint(raw.latitude, raw.longitude, raw.altitude);
+
+const parseDomain = (raw: any, index: number, agentName: string): DomainConfig => {
+  if (!raw.interface_type) {
+    throw new Error(`Agent ${agentName}, domain[${index}]: missing 'interface_type'`);
+  }
+  if (!raw.interface_params) {
+    throw new Error(`Agent ${agentName}, domain[${index}]: missing 'interface_params'`);
+  }
+
+  const domainType = parseEnum(raw.domain, DomainType, "DomainType");
+  const params =
+    typeof raw.interface_params === "string"
+      ? JSON.parse(raw.interface_params)
+      : raw.interface_params;
+  return new DomainConfig(domainType, raw.interface_type, new InterfaceParams(params));
+};
+
+const parsePhysicsInterface = (raw: any, agentName: string): PhysicsInterface => {
+  if (!raw.domains || !Array.isArray(raw.domains)) {
+    throw new Error(`Agent ${agentName}: physics_interface.domains must be an array`);
+  }
+  if (!raw.init_domain) {
+    throw new Error(`Agent ${agentName}: physics_interface.init_domain is missing`);
+  }
+
+  const domains = raw.domains.map((d: any, index: number) => parseDomain(d, index, agentName));
+  return new PhysicsInterface(parseEnum(raw.init_domain, DomainType, "DomainType"), domains);
+};
+
+const parseRenderInterface = (raw: any): RenderInterface =>
+  new RenderInterface(raw.enabled, raw.renderer_type, raw.publish_render);
+
+const parseWaypointInterface = (raw: any): WaypointFollowerInterface =>
+  new WaypointFollowerInterface(
+    raw.enabled,
+    raw.loop,
+    raw.linear_acc_limit,
+    raw.angular_acc_limit,
+    raw.angular_vel_limit,
+    raw.mode,
+    raw.waypoints,
+    raw.line,
+    raw.circle,
+  );
+
+/** Throws unless every entry of the list has its own name. */
+const requireUniqueNames = (entries: any[], field: string, agentName: string): void => {
+  const seen = new Set<string>();
+  entries.forEach((entry, i) => {
+    if (!entry || typeof entry.name !== "string" || !entry.name) {
+      throw new Error(`Agent ${agentName}, ${field}[${i}]: missing 'name'`);
+    }
+    if (seen.has(entry.name)) {
+      throw new Error(`Agent ${agentName}, ${field}: duplicate name '${entry.name}'`);
+    }
+    seen.add(entry.name);
+  });
+};
+
+/** The sensors, with their keys kept as in the YAML. */
+const parseSensors = (raw: any, agentName: string): SensorConfig[] => {
+  if (!Array.isArray(raw)) throw new Error(`Agent ${agentName}: sensors must be a list`);
+  requireUniqueNames(raw, "sensors", agentName);
+  for (const { name, pose } of raw) {
+    if (pose === undefined) continue;
+    if (!Array.isArray(pose) || pose.length !== 6 || pose.some((v) => typeof v !== "number")) {
+      throw new Error(
+        `Agent ${agentName}, sensor '${name}': pose must be 6 numbers (x y z roll pitch yaw)`,
+      );
+    }
+  }
+  return raw;
+};
+
+/** The power providers, with their keys kept as in the YAML. */
+const parsePowerProviders = (raw: any, agentName: string): PowerProviderConfig[] => {
+  if (!Array.isArray(raw)) throw new Error(`Agent ${agentName}: power_providers must be a list`);
+  requireUniqueNames(raw, "power_providers", agentName);
+  return raw;
+};
+
+const parseAgent = (name: string, raw: any): Agent => {
+  if (!raw.model) throw new Error(`Agent ${name}: missing 'model'`);
+  if (!raw.position || typeof raw.position !== "object") {
+    throw new Error(`Agent ${name}: missing required field 'position'`);
+  }
+  for (const field of ["latitude", "longitude", "altitude"]) {
+    if (typeof raw.position[field] !== "number") {
+      throw new Error(`Agent ${name}: position.${field} must be a number`);
+    }
+  }
+  if (raw.heading !== undefined && typeof raw.heading !== "number") {
+    throw new Error(`Agent ${name}: heading must be a number`);
+  }
+
+  return {
+    name,
+    model: raw.model,
+    position: parsePosition(raw.position),
+    heading: raw.heading,
+    ...(raw.physics_interface && {
+      physicsInterface: parsePhysicsInterface(raw.physics_interface, name),
+    }),
+    ...(raw.render_interface && { renderInterface: parseRenderInterface(raw.render_interface) }),
+    ...(raw.waypoint_interface && {
+      waypointInterface: parseWaypointInterface(raw.waypoint_interface),
+    }),
+    ...(raw.sensors !== undefined && { sensors: parseSensors(raw.sensors, name) }),
+    ...(raw.power_providers !== undefined && {
+      powerProviders: parsePowerProviders(raw.power_providers, name),
+    }),
+  };
+};
+
 export class ScenarioParser {
   static parse(yamlContent: string): Scenario {
     const data = yaml.parse(yamlContent);
 
-    // ── Metadata ──
     if (!data.name) throw new Error("Missing required field: name");
     if (!data.version) throw new Error("Missing required field: version");
-
-    // ── Reference Position ──
     if (!data.reference_position) {
       throw new Error("Missing required field: reference_position");
     }
-    const refPos = new GeoPoint(
-      data.reference_position.latitude,
-      data.reference_position.longitude,
-      data.reference_position.altitude,
-    );
-
-    // ── Environment ──
-    // if (!data.environment) throw new Error("Missing: environment");
-    // if (!data.environment.atmosphere)
-    //   throw new Error("Missing: environment.atmosphere");
-    // if (!data.environment.ocean) throw new Error("Missing: environment.ocean");
-    // if (!data.environment.visibility)
-    //   throw new Error("Missing: environment.visibility");
-
-    // const atm = data.environment.atmosphere;
-    // const atmosphere: Atmosphere = {
-    //   windSpeed: atm.wind_speed,
-    //   windDirection: atm.wind_direction,
-    //   temperature: atm.temperature,
-    //   pressure: atm.pressure,
-    //   humidity: atm.humidity,
-    // };
-
-    // const ocn = data.environment.ocean;
-    // const ocean: Ocean = {
-    //   seaState: ocn.sea_state,
-    //   waveHeight: ocn.wave_height,
-    //   waveDirection: ocn.wave_direction,
-    //   wavePeriod: ocn.wave_period,
-    //   waveSpectrum: parseEnum(ocn.wave_spectrum, WaveSpectrum, "WaveSpectrum"),
-    //   currentSpeed: ocn.current_speed,
-    //   currentDirection: ocn.current_direction,
-    //   waterTemperature: ocn.water_temperature,
-    //   salinity: ocn.salinity,
-    // };
-
-    // const vis = data.environment.visibility;
-    // const visibility: Visibility = {
-    //   horizontal: vis.horizontal,
-    //   vertical: vis.vertical,
-    // };
-
-    // const environment: Environment = {
-    //   atmosphere: atmosphere,
-    //   ocean: ocean,
-    //   visibility: visibility,
-    //   weather: parseEnum(
-    //     data.environment.weather,
-    //     WeatherCondition,
-    //     "WeatherCondition",
-    //   ),
-    // };
-    const environment: Environment = defaultEnvironment;
-
-    // ── Agents ──
     if (!data.agents || typeof data.agents !== "object") {
       throw new Error("Missing or invalid: agents");
     }
 
-    const agentsMap = new Map<string, Agent>();
-
-    for (const [agentName, agentData] of Object.entries(data.agents)) {
-      const raw = agentData as any;
-      // Data validation
-      if (!raw.model) throw new Error(`Agent ${agentName}: missing 'model'`);
-      if (!raw.position || typeof raw.position !== "object") {
-        throw new Error(`Agent ${agentName}: missing required field 'position'`);
-      }
-      if (raw.position.latitude === undefined || typeof raw.position.latitude !== "number") {
-        throw new Error(`Agent ${agentName}: position.latitude must be a number`);
-      }
-      if (raw.position.longitude === undefined || typeof raw.position.longitude !== "number") {
-        throw new Error(`Agent ${agentName}: position.longitude must be a number`);
-      }
-      if (raw.position.altitude === undefined || typeof raw.position.altitude !== "number") {
-        throw new Error(`Agent ${agentName}: position.altitude must be a number`);
-      }
-      if (raw.heading !== undefined && typeof raw.heading !== "number") {
-        throw new Error(`Agent ${agentName}: heading must be a number`);
-      }
-
-      // Parse physics domains (optional)
-      let physicsInterface: PhysicsInterface | undefined;
-      if (raw.physics_interface) {
-        if (!raw.physics_interface.domains || !Array.isArray(raw.physics_interface.domains)) {
-          throw new Error(`Agent ${agentName}: physics_interface.domains must be an array`);
-        }
-
-        if (!raw.physics_interface.init_domain) {
-          throw new Error(`Agent ${agentName}: physics_interface.init_domain is missing`);
-        }
-
-        const domainConfigs: DomainConfig[] = raw.physics_interface.domains.map(
-          (d: any, index: number) => {
-            if (!d.interface_type) {
-              throw new Error(`Agent ${agentName}, domain[${index}]: missing 'interface_type'`);
-            }
-            if (!d.interface_params) {
-              throw new Error(`Agent ${agentName}, domain[${index}]: missing 'interface_params'`);
-            }
-
-            const domainType = parseEnum(d.domain, DomainType, "DomainType");
-            const rawParams =
-              typeof d.interface_params === "string"
-                ? JSON.parse(d.interface_params)
-                : d.interface_params;
-
-            return new DomainConfig(domainType, d.interface_type, new InterfaceParams(rawParams));
-          },
-        );
-
-        physicsInterface = new PhysicsInterface(
-          parseEnum(raw.physics_interface.init_domain, DomainType, "DomainType"),
-          domainConfigs,
-        );
-      }
-
-      // Parse render interface (optional)
-      let renderInterface: RenderInterface | undefined;
-      if (raw.render_interface) {
-        renderInterface = new RenderInterface(
-          raw.render_interface.enabled,
-          raw.render_interface.renderer_type,
-          raw.render_interface.publish_render,
-        );
-      }
-
-      // Parse waypoint interface (optional)
-      let waypointInterface: WaypointFollowerInterface | undefined;
-      if (raw.waypoint_interface) {
-        const wi = raw.waypoint_interface;
-        waypointInterface = new WaypointFollowerInterface(
-          wi.enabled,
-          wi.loop,
-          wi.linear_acc_limit,
-          wi.angular_acc_limit,
-          wi.angular_vel_limit,
-          wi.mode,
-          wi.waypoints,
-          wi.line,
-          wi.circle,
-        );
-      }
-
-      // Parse pose
-      const position = new GeoPoint(
-        raw.position.latitude,
-        raw.position.longitude,
-        raw.position.altitude,
-      );
-
-      const heading: number = raw.heading;
-
-      let sensors: SensorConfig[] | undefined;
-      if (raw.sensors !== undefined) {
-        if (!Array.isArray(raw.sensors)) throw new Error(`Agent '${agentName}': sensors must be a list`);
-        const seen = new Set<string>();
-        raw.sensors.forEach((s: any, i: number) => {
-          if (!s || typeof s.name !== "string" || !s.name)
-            throw new Error(`Agent ${agentName}, sensor[${i}]: missing 'name'`);
-          if (seen.has(s.name))
-            throw new Error(`Agent ${agentName}: duplicate sensor name '${s.name}'`);
-          seen.add(s.name);
-          if (s.pose !== undefined &&
-              (!Array.isArray(s.pose) || s.pose.length !== 6 || s.pose.some((v: unknown) => typeof v !== "number")))
-            throw new Error(`Agent ${agentName}, sensor '${s.name}': pose must be 6 numbers (x y z roll pitch yaw)`);
-        });
-        sensors = raw.sensors as SensorConfig[];   // keys kept as in the YAML
-      }
-
-      let powerProviders: PowerProviderConfig[] | undefined;
-      if (raw.power_providers !== undefined) {
-        if (!Array.isArray(raw.power_providers))
-          throw new Error(`Agent ${agentName}: power_providers must be an array`);
-        const seen = new Set<string>();
-        raw.power_providers.forEach((p: any, i: number) => {
-          if (!p || typeof p.name !== "string" || !p.name)
-            throw new Error(`Agent ${agentName}, power_providers[${i}]: missing 'name'`);
-          if (seen.has(p.name)) throw new Error(`Agent ${agentName}: duplicate power provider '${p.name}'`);
-          seen.add(p.name);
-        });
-        powerProviders = raw.power_providers as PowerProviderConfig[];
-      }
-
-      const agent: Agent = {
-        name: agentName,
-        model: raw.model,
-        position: position,
-        heading: heading,
-        ...(physicsInterface && { physicsInterface }),
-        ...(renderInterface && { renderInterface }),
-        ...(waypointInterface && { waypointInterface }),
-        ...(sensors && { sensors }),
-        ...(powerProviders && { powerProviders }),
-      };
-      agentsMap.set(agentName, agent);
-    }
+    const agents = new Map<string, Agent>();
+    for (const [name, raw] of Object.entries(data.agents)) agents.set(name, parseAgent(name, raw));
 
     return new Scenario(
       data.name,
       data.time_of_day,
       data.date,
-      refPos,
-      environment,
-      agentsMap,
+      parsePosition(data.reference_position),
+      defaultEnvironment, // TODO: read the file's environment; it is ignored for now
+      agents,
       data.description,
       data.version != null ? String(data.version) : undefined,
       data.author,
@@ -504,8 +393,7 @@ export class ScenarioParser {
   }
 
   static async parseFile(filePath: string): Promise<Scenario> {
-    const fs = await import("fs/promises");
-    const content = await fs.readFile(filePath, "utf-8");
+    const content = await fs.promises.readFile(filePath, "utf-8");
     return ScenarioParser.parse(content);
   }
 }
