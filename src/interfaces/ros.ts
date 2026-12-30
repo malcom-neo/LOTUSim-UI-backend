@@ -27,10 +27,14 @@
  * - lat/lon ↔ XY coordinate conversion is a temporary measure pending removal.
  */
 
+import fs from "fs";
+import path from "path";
 import * as rclnodejs from "rclnodejs";
+import yaml from "yaml";
 import { GeoPoint, VesselPosition, Pose } from "./geometry";
-import { bearingToEnuYawRad, quaternionToGpsHeading } from "../utils";
+import { bearingToEnuYawRad, quaternionToGpsHeading, scenariosPath } from "../utils";
 import { parseModelSdf, SensorInfo } from "../models/sdf-parser";
+import { effectiveSensors, sensorEntriesFromSdfString, SensorEntry } from "../models/effective-sensors";
 
 // ─── ROS Message Types ───────────────────────────────────────
 
@@ -158,6 +162,7 @@ class RosInstance {
   readonly #scenarioLaunchClient: rclnodejs.Client<"lotusim_msgs/srv/String">;
   readonly #scenarioStopClient: rclnodejs.Client<"std_srvs/srv/Trigger">;
   readonly #vesselModelMap: Map<string, string> = new Map();
+  readonly #vesselSensors: Map<string, SensorEntry[]> = new Map();
   readonly #powerStatusMap: Map<string, VesselPowerStatus> = new Map();
   readonly #powerSubs: Map<string, rclnodejs.Subscription> = new Map();
 
@@ -200,6 +205,10 @@ class RosInstance {
 
   get runningScenario(): string | null {
     return this.#runningScenario;
+  }
+
+  getVesselSensorEntries(vesselName: string): SensorEntry[] {
+    return this.#vesselSensors.get(vesselName) ?? [];
   }
 
   get vesselPositionMap(): Map<string, VesselPosition> {
@@ -349,13 +358,9 @@ class RosInstance {
       activeProvider: msg.active_provider,
       providers,
     });
-    console.log(
-      `[${this.#instanceName}] Power status received for ${vesselName}:`,
-      msg
-    );
   }
 
-  #handleCmdSideEffects(cmd: { cmd_type: number; vessel_name?: string; model_name?: string }): void {
+  #handleCmdSideEffects(cmd: { cmd_type: number; vessel_name?: string; model_name?: string; sdf_string?: string }): void {
     const vesselName = cmd.vessel_name;
     if (!vesselName) return;
 
@@ -363,10 +368,12 @@ class RosInstance {
       // CREATE
       if (cmd.model_name) this.#vesselModelMap.set(vesselName, cmd.model_name);
       this.#subscribeToPowerStatus(vesselName);
+      this.#vesselSensors.set(vesselName, sensorEntriesFromSdfString(cmd.sdf_string));
     } else if (cmd.cmd_type === 1) {
       // DELETE
       this.#vesselModelMap.delete(vesselName);
       this.#unsubscribeFromPowerStatus(vesselName);
+      this.#vesselSensors.delete(vesselName);
     }
   }
 
@@ -400,9 +407,10 @@ class RosInstance {
     request.data = scenario_name;
 
     return new Promise((resolve) => {
-      this.#scenarioLaunchClient.sendRequest(request, (response: any) => {
+      this.#scenarioLaunchClient.sendRequest(request, async (response: any) => {
         if (response.success) {
           this.#runningScenario = scenario_name;
+          await this.#recordScenarioSensors(scenario_name);
           console.log(`[${this.#instanceName}] Scenario launched: ${response.message}`);
         } else {
           console.error(`[${this.#instanceName}] Launch failed: ${response.message}`);
@@ -412,6 +420,18 @@ class RosInstance {
     });
   }
 
+  async #recordScenarioSensors(scenarioName: string): Promise<void> {
+    try {
+      const fileName = /\.ya?ml$/.test(scenarioName) ? scenarioName : `${scenarioName}.yaml`;
+      const data = yaml.parse(await fs.promises.readFile(path.join(scenariosPath, fileName), "utf-8"));
+      for (const [agentName, agent] of Object.entries<any>(data?.agents ?? {})) {
+        this.#vesselSensors.set(agentName, Array.isArray(agent?.sensors) ? agent.sensors : []);
+      }
+    } catch (err) {
+      console.warn(`[${this.#instanceName}] Could not read the sensors of '${scenarioName}':`, err);
+    }
+  }
+
   async stopScenario(): Promise<boolean> {
     const request = new Trigger.Request();
 
@@ -419,6 +439,7 @@ class RosInstance {
       this.#scenarioStopClient.sendRequest(request, (response: any) => {
         if (response.success) {
           this.#runningScenario = null;
+          this.#vesselSensors.clear();
           console.log(`[${this.#instanceName}] Scenario stopped: ${response.message}`);
         } else {
           console.error(`[${this.#instanceName}] Stop failed: ${response.message}`);
@@ -526,8 +547,11 @@ export class ROSInstances {
   }
 
   async getVesselSensors(instance: string, vesselName: string): Promise<SensorInfo[]> {
-    const modelName = this.#instanceMap.get(instance)?.getVesselModel(vesselName);
-    return modelName ? (await parseModelSdf(modelName)).sensors : [];
+    const inst = this.#instanceMap.get(instance);
+    const modelName = inst?.getVesselModel(vesselName);
+    if (!inst || !modelName) return [];
+    const { sensors } = await parseModelSdf(modelName);
+    return effectiveSensors(sensors, inst.getVesselSensorEntries(vesselName));
   }
 
   getInstancePowerStatusMap(instance: string): Map<string, VesselPowerStatus> | null {

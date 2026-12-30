@@ -50,6 +50,8 @@ import {
 } from "../models/xdyn-yaml";
 import { Vector3 } from "../interfaces/geometry";
 import { Sensor } from "../interfaces/sensor";
+import { loadDefaults } from "../models/defaults";
+import { parseModelSdf } from "../models/sdf-parser";
 
 const router = Router();
 
@@ -225,6 +227,29 @@ router.post("/model", async (req: Request, res: Response): Promise<void> => {
     });
   } catch (err: unknown) {
     console.error("Error creating model:", err);
+    res.status(500).json({ success: false, message: errorMessage(err) });
+  }
+});
+
+/** GET /defaults: sensor and power types with their defaults (lotusim_defaults.yaml) */
+router.get("/defaults", (req: Request, res: Response): void => {
+  try {
+    res.json({ success: true, ...loadDefaults() });
+  } catch (err: unknown) {
+    res.status(500).json({ success: false, message: errorMessage(err) });
+  }
+});
+
+/** GET /model/:name/info: sensors and power providers defined in the model's SDF */
+router.get("/model/:name/info", async (req: Request, res: Response): Promise<void> => {
+  try {
+    const info = await parseModelSdf(req.params.name);
+    res.json({
+      success: true,
+      sensors: info.sensors.map((s) => ({ name: s.name, type: s.gzType ?? s.type, details: s.details })),
+      powerProviders: info.powerDevices,
+    });
+  } catch (err: unknown) {
     res.status(500).json({ success: false, message: errorMessage(err) });
   }
 });

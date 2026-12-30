@@ -23,12 +23,17 @@ const resolveEnvPath = (envVar: string, fallback: string): string => {
 
 export const modelsPath = resolveEnvPath(
   "LOTUSIM_MODELS_PATH",
-  "~/lotusim_ws/src/lotusim/assets/models/",
+  "~/lotusim_ws/src/LOTUSim/assets/models/",
 );
 
 export const scenariosPath = resolveEnvPath(
   "LOTUSIM_SCENARIOS_PATH",
   "~/lotusim_ws/src/LOTUSim/assets/scenarios/",
+);
+
+export const defaultsPath = resolveEnvPath(
+  "LOTUSIM_DEFAULTS_PATH",
+  "~/lotusim_ws/src/LOTUSim/systems/lotusim_common/include/lotusim_common/lotusim_defaults.yaml"
 );
 
 // ─── Geometry ────────────────────────────────────────────────

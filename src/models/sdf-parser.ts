@@ -16,11 +16,14 @@ import { modelsPath } from "../utils";
 export interface SensorInfo {
   name: string;
   type: string;
+  gzType?: string;
+  details?: Record<string, string>;
 }
 
 export interface PowerDeviceInfo {
   name: string;
   type: string;
+  details: Record<string, string>;
 }
 
 export interface ModelStaticInfo {
@@ -28,7 +31,7 @@ export interface ModelStaticInfo {
   powerDevices: PowerDeviceInfo[];
 }
 
-const modelInfoCache = new Map<string, ModelStaticInfo>();
+const modelInfoCache = new Map<string, { mtimeMs: number; result: ModelStaticInfo }>();
 
 const asArray = <T,>(val: T | T[] | undefined): T[] =>
   val === undefined ? [] : Array.isArray(val) ? val : [val];
@@ -47,14 +50,16 @@ function findSdfFile(modelDir: string, modelName: string): string | null {
 }
 
 export async function parseModelSdf(modelName: string): Promise<ModelStaticInfo> {
-  if (modelInfoCache.has(modelName)) return modelInfoCache.get(modelName)!;
-
   const modelDir = path.join(modelsPath, modelName);
   const sdfPath = findSdfFile(modelDir, modelName);
   if (!sdfPath) {
     console.warn(`No .sdf file found for model '${modelName}' in ${modelDir}`);
     return { sensors: [], powerDevices: [] };
   }
+  // reuse the parsed result while the file is unchanged
+  const mtimeMs = fs.statSync(sdfPath).mtimeMs;
+  const cached = modelInfoCache.get(modelName);
+  if (cached && cached.mtimeMs === mtimeMs) return cached.result;
 
   const xml = fs.readFileSync(sdfPath, "utf-8");
   const parsed = await parseStringPromise(xml, { explicitArray: true });
@@ -63,19 +68,43 @@ export async function parseModelSdf(modelName: string): Promise<ModelStaticInfo>
   if (!model) return { sensors: [], powerDevices: [] };
 
   const sensors: SensorInfo[] = [];
+
   for (const link of asArray(model.link)) {
     for (const sensor of asArray(link?.sensor)) {
       const attrs = sensor?.$ ?? {};
-      sensors.push({ name: attrs.name ?? "unknown", type: attrs.type ?? "unknown" });
+      const details: Record<string, string> = {};
+      const power = asArray<any>(sensor?.lotusim_power)[0];
+      if (power) {
+        for (const key of ["nominal_w", "priority"]) {
+          const v = asArray<any>(power[key])[0];
+          if (typeof v === "string" && v.trim()) details[`power_${key}`] = v.trim();
+        }
+      }
+      for (const [key, value] of Object.entries(sensor ?? {})) {
+        if (key === "$") continue;
+        const first = asArray<any>(value as any)[0];
+        if (typeof first === "string" && first.trim()) details[key] = first.trim();
+      }
+      sensors.push({
+        name: attrs.name ?? "unknown",
+        type: attrs.type ?? "unknown",
+        gzType: attrs["gz:type"],
+        details,
+      });
     }
   }
 
-  const powerDevices: PowerDeviceInfo[] = asArray(model.lotusim_power).map((p: any) => ({
-    name: p?.name?.[0] ?? "unknown",
-    type: p?.type?.[0] ?? "unknown",
-  }));
+  const powerDevices: PowerDeviceInfo[] = asArray(model.lotusim_power).map((p: any) => {
+    const details: Record<string, string> = {};
+    for (const [key, value] of Object.entries(p ?? {})) {
+      if (key === "$" || key === "name" || key === "type") continue;
+      const first = asArray<any>(value as any)[0];
+      if (typeof first === "string" && first.trim()) details[key] = first.trim();
+    }
+    return { name: p?.name?.[0] ?? "unknown", type: p?.type?.[0] ?? "unknown", details };
+  });
 
   const result = { sensors, powerDevices };
-  modelInfoCache.set(modelName, result);
+  modelInfoCache.set(modelName, {mtimeMs, result});
   return result;
 }
