@@ -159,7 +159,7 @@ export class Scenario {
             }
           : undefined,
         ...(agent.sensors?.length && { sensors: agent.sensors }),
-        ...(agent.powerProviders?.length && { power_providers: agent.powerProviders }),
+        ...(agent.powerProviders?.length && { powerProviders: agent.powerProviders }),
       };
     });
 

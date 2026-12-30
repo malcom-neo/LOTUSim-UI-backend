@@ -212,6 +212,46 @@ paths:
         "500":
           $ref: "#/components/responses/ServerError"
 
+  /model/{name}/info:
+    get:
+      tags: [Models]
+      summary: List a model's sensors and power providers
+      description: |
+        What the model's SDF defines. Both lists are empty when the model has no SDF or does
+        not exist.
+      operationId: getModelInfo
+      parameters:
+        - $ref: "#/components/parameters/ModelName"
+      responses:
+        "200":
+          description: The model's equipment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelInfoResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /defaults:
+    get:
+      tags: [Models]
+      summary: Get the sensor and power provider defaults
+      description: |
+        The sensor and power provider types LOTUSim can create, with their default values,
+        read from LOTUSim's `lotusim_defaults.yaml`.
+      operationId: getDefaults
+      responses:
+        "200":
+          description: The defaults
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DefaultsResponse"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
   /upload:
     post:
       tags: [Models]
@@ -1018,6 +1058,108 @@ components:
           items: { type: string }
           example: [model.sdf, xdyn.yml, my_vessel.stl, preview]
 
+    Equipment:
+      type: object
+      required: [name, type]
+      properties:
+        name: { type: string, example: imu }
+        type: { type: string, example: imu }
+        details:
+          type: object
+          description: The other values set in the SDF, as text.
+          additionalProperties: { type: string }
+
+    ModelInfoResponse:
+      type: object
+      required: [success, sensors, powerProviders]
+      properties:
+        success: { type: boolean, enum: [true] }
+        sensors:
+          type: array
+          items:
+            $ref: "#/components/schemas/Equipment"
+        powerProviders:
+          type: array
+          items:
+            $ref: "#/components/schemas/Equipment"
+
+    DefaultsParam:
+      type: object
+      required: [key, label, default]
+      properties:
+        key: { type: string }
+        label: { type: string }
+        unit: { type: string }
+        default:
+          description: A number, a boolean or text.
+        hidden: { type: boolean, description: Written to the scenario but not shown }
+        min: { type: number }
+        max: { type: number }
+        options:
+          type: array
+          items:
+            type: object
+            required: [value, label]
+            properties:
+              value: { type: string }
+              label: { type: string }
+
+    DefaultsResponse:
+      type: object
+      required: [success, sensors, sensorPower, powerProviders]
+      properties:
+        success: { type: boolean, enum: [true] }
+        sensors:
+          type: array
+          items:
+            type: object
+            required: [type, label, params]
+            properties:
+              type: { type: string, example: imu }
+              label: { type: string, example: IMU }
+              defaultUpdateRate: { type: number, description: Hz }
+              params:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DefaultsParam"
+              noise:
+                type: array
+                items:
+                  type: object
+                  required: [key, label, mean, stddev]
+                  properties:
+                    key: { type: string }
+                    label: { type: string }
+                    mean: { type: number }
+                    stddev: { type: number }
+              companion:
+                type: object
+                description: A second sensor created with this one, e.g. a radar's lidar.
+                required: [type, label, params]
+                properties:
+                  type: { type: string }
+                  nameSuffix: { type: string }
+                  label: { type: string }
+                  defaultUpdateRate: { type: number, description: Hz }
+                  params:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/DefaultsParam"
+        sensorPower:
+          $ref: "#/components/schemas/SensorPower"
+        powerProviders:
+          type: array
+          items:
+            type: object
+            required: [type, label, params]
+            properties:
+              type: { type: string }
+              label: { type: string }
+              params:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DefaultsParam"
+
     CreateModelRequest:
       type: object
       required: [modelName]
@@ -1362,6 +1504,67 @@ components:
           $ref: "#/components/schemas/RenderInterface"
         waypointInterface:
           $ref: "#/components/schemas/WaypointInterface"
+        sensors:
+          type: array
+          description: Added to the model's sensors, or changing the one with the same name.
+          items:
+            $ref: "#/components/schemas/SensorConfig"
+        powerProviders:
+          type: array
+          description: Added to the model's providers, or changing the one with the same name.
+          items:
+            $ref: "#/components/schemas/PowerProviderConfig"
+
+    SensorPower:
+      type: object
+      required: [nominal_w, priority]
+      properties:
+        nominal_w: { type: number, description: Watts }
+        priority: { type: number, description: 1 is critical }
+
+    SensorConfig:
+      type: object
+      description: Keys are the ones scenario files use. Names are unique within a vessel.
+      required: [name]
+      properties:
+        name: { type: string, example: imu }
+        type: { type: string, description: "A sensor type, from `GET /defaults`", example: imu }
+        enabled: { type: boolean, description: "`false` removes the model's sensor" }
+        always_on: { type: boolean }
+        update_rate: { type: number, description: Hz }
+        pose:
+          type: array
+          description: x y z roll pitch yaw
+          minItems: 6
+          maxItems: 6
+          items: { type: number }
+        lidar_sensor: { type: string, description: "Radar: the name of the lidar it reads" }
+        noise:
+          type: object
+          description: By noise group.
+          additionalProperties:
+            type: object
+            required: [mean, stddev]
+            properties:
+              mean: { type: number }
+              stddev: { type: number }
+        power:
+          $ref: "#/components/schemas/SensorPower"
+        params:
+          type: object
+          additionalProperties: true
+
+    PowerProviderConfig:
+      type: object
+      description: Names are unique within a vessel.
+      required: [name]
+      properties:
+        name: { type: string, example: battery }
+        type: { type: string, description: "A provider type, from `GET /defaults`" }
+        enabled: { type: boolean, description: "`false` removes the model's provider" }
+        params:
+          type: object
+          additionalProperties: true
 
     Domain:
       type: string

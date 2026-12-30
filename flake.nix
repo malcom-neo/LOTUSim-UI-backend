@@ -190,9 +190,6 @@
                 --set-default LOTUSIM_SCENARIOS_PATH "${assets}/scenarios"
               )
             ''}
-            wrapArgs+=(
-              --set-default LOTUSIM_DEFAULTS_PATH "${./systems/lotusim_common/include/lotusim_common/lotusim_defaults.yaml}"
-            )
 
             makeWrapper ${nodejs}/bin/node $out/bin/lotusim-ui-backend \
               --add-flags $out/${appDir}/dist/main.js \

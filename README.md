@@ -122,6 +122,7 @@ The returned grid:
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `LOTUSIM_DEFAULTS_PATH` | `~/lotusim_ws/src/LOTUSim/systems/lotusim_common/include/lotusim_common/lotusim_defaults.yaml` | Sensor and power provider defaults, served by `GET /defaults` |
 | `LOTUSIM_AREAS_DB_PATH` | `~/lotusim_ws/src/LOTUSim/assets/areas/areas.sqlite` | SQLite file for areas; its folder is created if missing |
 | `OVERPASS_URL` | `https://overpass-api.de/api/interpreter` | Overpass endpoint - point it at your own instance for heavy use, as the public one is rate limited |
 
@@ -140,6 +141,8 @@ A scenario (`Scenario`) has a name, reference position, environment, and a set o
   physicsInterface?: { initDomain: ..., /* per-domain config */ };
   renderInterface?: { ... };
   waypointInterface?: { ... };
+  sensors?: [{ name: string; ... }];
+  powerProviders?: [{ name: string; ... }];
 }
 ```
 

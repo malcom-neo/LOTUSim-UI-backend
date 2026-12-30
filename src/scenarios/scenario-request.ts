@@ -198,7 +198,7 @@ const toYamlAgent = ({
     },
   }),
   ...(sensors?.length && { sensors }),
-  ...(powerProviders?.length && { powerProviders }),
+  ...(powerProviders?.length && { power_providers: powerProviders }),
 });
 
 /**

@@ -5,6 +5,7 @@ openapi.yaml:
     # These have no client error: nothing to validate, or a stub that always succeeds.
     - '#/paths/~1health/get/responses'
     - '#/paths/~1models/get/responses'
+    - '#/paths/~1defaults/get/responses'
     - '#/paths/~1scenarios/get/responses'
     - '#/paths/~1instances/get/responses'
     - '#/paths/~1instance~1{name}/get/responses'

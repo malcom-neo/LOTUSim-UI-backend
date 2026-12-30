@@ -69,6 +69,7 @@ fi
 # The server's own fallbacks point at ~/lotusim_ws, so use the LOTUSim checkout instead.
 export LOTUSIM_MODELS_PATH="${LOTUSIM_MODELS_PATH:-$LOTUSIM_PATH/assets/models/}"
 export LOTUSIM_SCENARIOS_PATH="${LOTUSIM_SCENARIOS_PATH:-$LOTUSIM_PATH/assets/scenarios}"
+export LOTUSIM_DEFAULTS_PATH="${LOTUSIM_DEFAULTS_PATH:-$LOTUSIM_PATH/systems/lotusim_common/include/lotusim_common/lotusim_defaults.yaml}"
 export LOTUSIM_AREAS_DB_PATH="${LOTUSIM_AREAS_DB_PATH:-$LOTUSIM_PATH/assets/areas/areas.sqlite}"
 # Same transport as LOTUSim, or the two may not discover each other.
 export FASTDDS_BUILTIN_TRANSPORTS="${FASTDDS_BUILTIN_TRANSPORTS:-UDPv4}"
