@@ -111,7 +111,7 @@
             src = ./.;
             inherit nodejs;
 
-            npmDepsHash = "sha256-KFKROrhibQ0qe4wvK+bETXSU/MiqzYzS+9VZvFI+QbA=";
+            npmDepsHash = "sha256-CZGBJg88YH1KKNZU96IkG+XxpXXhUbgz0mUGU6CTSes=";
 
             # binding.gyp runs `which ros2`, and stdenv has no which.
             nativeBuildInputs = [ pkgs.which ];

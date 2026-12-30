@@ -39,7 +39,7 @@ export class RosInstance {
   readonly #masArrayCmdClient: rclnodejs.ActionClient<"lotusim_msgs/action/MASCmdArray">;
   readonly #scenarioLaunchClient: rclnodejs.Client<"lotusim_msgs/srv/String">;
   readonly #scenarioStopClient: rclnodejs.Client<"std_srvs/srv/Trigger">;
-  readonly #occupancyMapService: rclnodejs.Service;
+  readonly #occupancyMapService: Parameters<rclnodejs.Node["destroyService"]>[0];
   readonly #vesselModelMap: Map<string, string> = new Map();
   readonly #vesselSensors: Map<string, SensorEntry[]> = new Map();
   readonly #powerStatusMap: Map<string, VesselPowerStatus> = new Map();
